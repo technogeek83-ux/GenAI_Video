@@ -42,7 +42,11 @@
     }
     let data = null;
     try { data = await response.json(); } catch { /* no body */ }
-    if (!response.ok) throw new Error((data && data.error) || `Request failed (${response.status})`);
+    if (!response.ok) {
+      const error = new Error((data && data.error) || `Request failed (${response.status})`);
+      error.stale = !!(data && data.stale);
+      throw error;
+    }
     return data;
   }
 
@@ -215,7 +219,7 @@
 
   function editable(p) {
     return {
-      title: p.title, settings: { image_model: p.settings.image_model }, story: p.story, references: p.references,
+      rev: p.rev, title: p.title, settings: { image_model: p.settings.image_model }, story: p.story, references: p.references,
       videos: p.videos.map((v) => ({
         id: v.id, title: v.title, idea: v.idea, ratio: v.ratio, seconds: v.seconds,
         scenes: v.scenes.map((c) => ({
@@ -252,23 +256,64 @@
     setSaveState("Saving…");
     try {
       const data = await api("PUT", "/api/projects/" + project.id, editable(project));
+      project.rev = data.rev;
       mergeServer(project, data);
-      if (state.project === project) { setSaveState("All changes saved"); updateAll(); }
+      if (state.project === project) { setSaveState(dirty ? "Unsaved changes…" : "All changes saved"); updateAll(); }
       const entry = state.projects.find((p) => p.id === project.id);
       if (entry && entry.title !== project.title) { entry.title = project.title; renderProjectList(); }
     } catch (error) {
+      if (error.stale) {
+        saving = false;
+        await reloadProject("This project was changed in another window or by the AI writer, so it was reloaded. Please redo your last change.");
+        return;
+      }
       dirty = true;
       setSaveState("Could not save: " + error.message, true);
+      clearTimeout(saveTimer);
       saveTimer = setTimeout(save, 4000);
     } finally {
       saving = false;
     }
   }
 
+  // Before a job starts, everything typed so far must be on the server, or the job could
+  // name a shot the server has not heard of yet. Gives up only if saving fails.
   async function flushSave() {
     clearTimeout(saveTimer);
-    if (dirty) await save();
-    while (saving) await sleep(40);
+    for (let tries = 0; tries < 200 && (dirty || saving); tries++) {
+      if (saving) { await sleep(40); continue; }
+      await save();
+      if (dirty && !saving) break; // the save failed; it retries on its own and shows why
+    }
+  }
+
+  // Replace this window's copy with the server's, keeping the open video and the scroll position.
+  async function reloadProject(message, fresh) {
+    const id = state.project && state.project.id;
+    if (!id) return;
+    try {
+      fresh = fresh || await api("GET", "/api/projects/" + id);
+    } catch (error) { toast(error.message, "error"); return; }
+    if (!state.project || state.project.id !== id) return;
+    clearTimeout(saveTimer);
+    dirty = false;
+    const scroll = window.scrollY;
+    state.project = fresh;
+    if (!fresh.videos.some((v) => v.id === state.videoId)) state.videoId = fresh.videos[0].id;
+    renderWorkspace();
+    setSaveState("All changes saved");
+    window.scrollTo(0, scroll);
+    if (message) toast(message);
+  }
+
+  // A job finished: take the server's copy whole if its text or order changed elsewhere and
+  // nothing here is waiting to be saved, else only its media and job state.
+  async function syncProject() {
+    const p = state.project;
+    const fresh = await api("GET", "/api/projects/" + p.id);
+    if (state.project !== p) return;
+    if (fresh.rev !== p.rev && !dirty && !saving) await reloadProject("", fresh);
+    else { mergeServer(p, fresh); updateAll(); }
   }
 
   addEventListener("pagehide", () => {
@@ -894,7 +939,9 @@
       renderTray();
       updateAll();
     } catch (error) {
-      toast(error.message, "error");
+      if (/^(shot|scene|video) not found/.test(error.message) && state.project) {
+        await reloadProject("That shot was changed in another window, so this project was reloaded. Please try again.");
+      } else toast(error.message, "error");
     }
   }
 
@@ -956,63 +1003,32 @@
     for (const shot of todo) await startJob(jobPath(shot.id, "video"), { mode: shot.stills.length ? "keyframe" : "text" }, shot.id);
   }
 
-  // A finished breakdown goes into the tree here: the browser owns the tree's text and order.
-  function applyBreakdown(p, result) {
-    const v = p.videos.find((x) => x.id === result.video);
-    if (!v) return 0;
-    const shot = (s) => emptyShot({ prompt: s.prompt, framing: s.framing, movement: s.movement });
-    let made = 0;
-    if (result.scene) {
-      const scene = v.scenes.find((c) => c.id === result.scene);
-      const written = result.scenes[0];
-      if (!scene || !written) return 0;
-      scene.shots = written.shots.map(shot);
-      if (!scene.setting.trim() && written.setting) scene.setting = written.setting;
-      made = scene.shots.length;
-    } else {
-      v.scenes = result.scenes.map((c, i) => emptyScene({ heading: c.heading || `Scene ${i + 1}`, setting: c.setting, shots: c.shots.map(shot) }));
-      made = shotsOf(v).length;
-    }
-    if (!p.story.outfit.trim() && result.outfit) p.story.outfit = result.outfit;
-    return made;
-  }
-
-  async function applyWritten(job) {
+  // The server already put the written shots into the project; every open window just reloads.
+  async function onWritten(job) {
     const result = job.result;
+    const words = result.scene ? `${plural(result.shots, "shot")} written` : `${plural(result.scenes, "scene")} with ${plural(result.shots, "shot")} written`;
     if (state.project && state.project.id === job.project) {
-      const p = state.project;
-      const made = applyBreakdown(p, result);
-      if (!made) { toast("The part these shots were for was removed."); return; }
-      if (result.video !== state.videoId) { state.videoId = result.video; renderCut(); } else renderScenes();
-      fill(ws.outfit, p.story.outfit);
-      ws.writer.open = false;
-      markDirty();
-      await save();
-      toast(result.scene ? `${plural(made, "shot")} written. Edit any prompt, then make stills.`
-        : `${plural(result.scenes.length, "scene")} with ${plural(made, "shot")} written. Edit anything, then make stills.`);
-      return;
+      await flushSave(); // anything typed meanwhile is refused as stale and reloaded too
+      state.videoId = result.video;
+      await reloadProject();
+      if (ws) ws.writer.open = false;
+      toast(`${words}. Edit anything, then make stills.`);
+    } else {
+      const entry = state.projects.find((p) => p.id === job.project);
+      toast(`${words} for "${entry ? entry.title : job.project}".`);
     }
-    try {
-      const other = await api("GET", "/api/projects/" + job.project);
-      if (!applyBreakdown(other, result)) return;
-      await api("PUT", "/api/projects/" + job.project, editable(other));
-      toast(`Shots written for "${other.title}".`);
-      loadProjects();
-    } catch (error) { toast(error.message, "error"); }
+    loadProjects();
   }
 
   async function onJobFinished(job) {
     if (job.shot && job.state === "failed") shotNote[job.shot] = job.error;
     if (job.state === "failed") { toast(`${job.label}: ${job.error}`, "error"); return; }
     if (job.state === "cancelled") { toast(`${job.label} was cancelled.`); return; }
-    if (job.kind === "write") { await applyWritten(job); return; }
+    if (job.kind === "write") { await onWritten(job); return; }
     state.library = null;
     if (job.shot) delete shotNote[job.shot];
     if (state.project && job.project === state.project.id) {
-      try {
-        mergeServer(state.project, await api("GET", "/api/projects/" + job.project));
-        updateAll();
-      } catch { /* the next poll will try again */ }
+      try { await syncProject(); } catch { /* the next poll will try again */ }
     }
     loadProjects();
     if (job.kind === "export" && job.result) toast("Your cut is ready.", "info", { href: media(job.result.file), label: "Download" });
@@ -1256,6 +1272,10 @@
       renderLibrary();
     }));
     $("#folderFilter").addEventListener("change", (event) => { state.folder = event.target.value; renderLibrary(); });
+    // Coming back to this window: pick up what another window changed meanwhile.
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.project && !dirty && !saving) syncProject().catch(() => {});
+    });
     $("#testConnection").addEventListener("click", async () => {
       const result = $("#testResult");
       result.textContent = "Testing…";

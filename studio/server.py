@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .errors import Busy, Invalid, NotFound
+from .errors import Busy, Invalid, NotFound, Stale
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 MAX_JSON = 1024 * 1024
@@ -110,6 +110,8 @@ class Handler(BaseHTTPRequestHandler):
             self.fail(400, str(error))
         except Busy as error:
             self.fail(409, str(error))
+        except Stale as error:
+            self.send_json(409, {"error": str(error), "stale": True})
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as error:  # keep the server alive, tell the browser

@@ -13,6 +13,10 @@ class Busy(Exception):
     """The same job is already queued or running."""
 
 
+class Stale(Exception):
+    """The browser edited an older copy of the project: another window or the AI writer changed it since."""
+
+
 class Cancelled(Exception):
     """The user cancelled a job."""
 

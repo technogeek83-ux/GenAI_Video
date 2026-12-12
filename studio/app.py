@@ -154,8 +154,8 @@ class Studio:
     def start_write(self, pid, vid, cid, idea, scenes, shots):
         """Write a breakdown for a video (scenes and shots) or, with cid, the shots of one scene.
 
-        The result goes back to the browser, which applies it: the browser owns the tree's
-        text and order, so a job must not add shots behind its back.
+        The job puts the result into the project itself, once, and bumps its revision: every
+        open window then reloads, and one still holding the old shots can't save over them.
         """
         project, video = self.require_video(pid, vid)
         scene = next((c for c in video["scenes"] if c["id"] == cid), None) if cid else None
@@ -189,7 +189,12 @@ class Studio:
             for part in written[:scenes]:
                 result.append({"heading": part["heading"][:200], "setting": part["setting"][:1500],
                                "shots": [self._shot_from_writer(s) for s in part["shots"][:shots]]})
-            return {"video": vid, "scene": cid, "outfit": outfit[:1500], "scenes": result}
+            job.check()
+            try:
+                made = self.store.apply_breakdown(pid, vid, cid, outfit[:1500], result)
+            except NotFound as error:
+                raise JobError(f"{error} The shots were not added.") from None
+            return {"video": vid, "scene": cid, "scenes": len(result), "shots": made}
 
         return self.jobs.submit("write", "light", pid, cid or vid, label, self._reporting(run))
 

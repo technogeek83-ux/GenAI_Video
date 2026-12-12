@@ -25,7 +25,7 @@ from pathlib import Path
 
 from agnes import OUTPUT, PROJECT, REFERENCES
 
-from .errors import Invalid, NotFound
+from .errors import Invalid, NotFound, Stale
 
 ROOT = PROJECT
 
@@ -280,6 +280,7 @@ class Store:
         # Fill anything missing, so older or hand-edited files still open.
         project.setdefault("title", folder.name)
         project.setdefault("created", now())
+        project.setdefault("rev", 0)  # counts changes to the text and order; media and job state don't count
         settings = project.setdefault("settings", {})
         settings.setdefault("seconds", 5)
         settings.setdefault("ratio", "16:9")
@@ -462,11 +463,18 @@ class Store:
         return videos
 
     def update_editable(self, pid, data):
-        """Apply what the browser may change. Media and job state are never taken from the browser."""
+        """Apply what the browser may change. Media and job state are never taken from the browser.
+
+        With "rev", the edit is refused (Stale) unless it was made on the current revision, so a
+        window holding an older copy can't overwrite newer work, such as shots the AI just wrote.
+        """
         if not isinstance(data, dict):
             raise Invalid("expected an object")
 
         def change(project):
+            if "rev" in data and data["rev"] != project["rev"]:
+                raise Stale("This project was changed in another window or by the AI writer.")
+            project["rev"] += 1
             if "title" in data:
                 project["title"] = text(data["title"], "title", 120) or project["title"]
             if "settings" in data:
@@ -496,6 +504,39 @@ class Store:
                 project["videos"] = self._videos(project, data["videos"])
 
         return self.mutate(pid, change)
+
+    def apply_breakdown(self, pid, vid, cid, outfit, scenes):
+        """Put a written breakdown into the project: all of a video's scenes, or with cid one scene's shots.
+
+        scenes: [{"heading", "setting", "shots": [{"prompt", "framing", "movement"}]}]. Returns the
+        number of shots written. Ids are made here, once, so every open window sees the same shots.
+        """
+        def change(project):
+            video = video_of(project, vid)
+            if not video:
+                raise NotFound("That video was removed.")
+            make = [[new_shot(new_id("s"), s["prompt"], s["framing"], s["movement"]) for s in c["shots"]] for c in scenes]
+            if cid:
+                scene = next((c for c in video["scenes"] if c["id"] == cid), None)
+                if not scene:
+                    raise NotFound("That scene was removed.")
+                scene["shots"] = make[0] if make else []
+                if not scene["setting"].strip() and scenes:
+                    scene["setting"] = scenes[0]["setting"]
+            else:
+                video["scenes"] = []
+                for number, (written, shots) in enumerate(zip(scenes, make), 1):
+                    scene = new_scene(new_id("c"), written["heading"] or f"Scene {number}", written["setting"])
+                    scene["shots"] = shots
+                    video["scenes"].append(scene)
+            if outfit and not project["story"]["outfit"].strip():
+                project["story"]["outfit"] = outfit
+            project["rev"] += 1
+            counts.append(sum(len(shots) for shots in make))
+
+        counts = []
+        self.mutate(pid, change)
+        return counts[0]
 
     def trash(self, pid):
         with self.lock:

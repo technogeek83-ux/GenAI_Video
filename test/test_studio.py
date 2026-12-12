@@ -288,6 +288,20 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(len(shot["stills"]), 1)
         self.assertEqual((shot["videos"], shot["take"], shot["pending"]), ([], None, None))
 
+    def test_a_window_with_an_old_copy_cannot_save_over_newer_work(self):
+        project = self.new_project("Two windows", shots=1)
+        url = f"/api/projects/{project['id']}"
+        rev = project["rev"]
+        first = self.call("PUT", url, {"rev": rev, "title": "From window A"})[1]
+        self.assertEqual(first["rev"], rev + 1)
+        code, data, _ = self.call("PUT", url, {"rev": rev, "title": "From window B"})  # B still holds rev
+        self.assertEqual((code, data["stale"]), (409, True))
+        self.assertEqual(self.call("GET", url)[1]["title"], "From window A")
+        self.assertEqual(self.call("PUT", url, {"rev": first["rev"], "title": "B, after reloading"})[0], 200)
+        media_rev = self.call("GET", url)[1]["rev"]
+        self.wait_job(self.call("POST", f"{url}/shots/{shots_of(project)[0]['id']}/still")[1])
+        self.assertEqual(self.call("GET", url)[1]["rev"], media_rev)  # a finished still doesn't make a window stale
+
     def test_shots_keep_their_media_when_moved_to_another_scene_or_video(self):
         project = self.new_project("Mover", shots=2)
         pid = project["id"]
@@ -357,25 +371,32 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(code, 202)
         done = self.wait_job(job)
         self.assertEqual(done["state"], "done", done)
-        result = done["result"]
-        self.assertEqual((result["video"], result["scene"]), (video["id"], None))
-        self.assertIn("red cotton dress", result["outfit"])
-        self.assertEqual([(c["heading"], c["setting"]) for c in result["scenes"]],
+        self.assertEqual(done["result"], {"video": video["id"], "scene": None, "scenes": 2, "shots": 4})
+        # The job wrote the shots into the project itself, so every window sees the same ids.
+        saved = self.call("GET", f"/api/projects/{pid}")[1]
+        self.assertEqual(saved["rev"], project["rev"] + 1)
+        self.assertEqual(saved["story"]["outfit"], "a red dress")  # an outfit the user gave is kept
+        scenes = saved["videos"][0]["scenes"]
+        self.assertEqual([(c["heading"], c["setting"]) for c in scenes],
                          [("Grove", "cherry trees at dusk, warm backlight"), ("Bridge", "a stone bridge at golden hour")])
-        self.assertEqual(result["scenes"][0]["shots"], [
-            {"prompt": "She walks", "framing": "wide", "movement": "push-in"},
-            {"prompt": "She turns", "framing": "close-up", "movement": "static"}])
-        self.assertEqual(result["scenes"][1]["shots"][1],
-                         {"prompt": "Dutch angle. whip. She laughs", "framing": "", "movement": ""})  # nothing lost
+        camera = [[(s["prompt"], s["framing"], s["movement"]) for s in c["shots"]] for c in scenes]
+        self.assertEqual(camera[0], [("She walks", "wide", "push-in"), ("She turns", "close-up", "static")])
+        self.assertEqual(camera[1][1], ("Dutch angle. whip. She laughs", "", ""))  # nothing lost
+        self.assertEqual(len({s["id"] for s in shots_of(saved)}), 4)
         request = self.bodies("/v1/chat/completions")[0]["messages"]
         self.assertIn("exactly 2 scene(s) with exactly 2 shot(s) each", request[0]["content"])
         self.assertIn("Character: A woman, 25", request[1]["content"])
+        for shot in shots_of(saved):  # the new shots can be shot right away
+            self.assertEqual(self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{shot['id']}/still")[1])["state"], "done")
 
-        scene = video["scenes"][0]
+        scene = scenes[1]
         done = self.wait_job(self.call("POST", url, {"video": video["id"], "scene": scene["id"], "idea": "a walk", "shots": 1})[1])
-        self.assertEqual((done["result"]["scene"], len(done["result"]["scenes"]), len(done["result"]["scenes"][0]["shots"])),
-                         (scene["id"], 1, 1))
-        self.assertIn("Write only this scene: Scene 1", self.bodies("/v1/chat/completions")[1]["messages"][1]["content"])
+        self.assertEqual(done["result"], {"video": video["id"], "scene": scene["id"], "scenes": 1, "shots": 1})
+        self.assertIn("Write only this scene: Bridge", self.bodies("/v1/chat/completions")[1]["messages"][1]["content"])
+        after = self.call("GET", f"/api/projects/{pid}")[1]["videos"][0]["scenes"]
+        self.assertEqual([len(c["shots"]) for c in after], [2, 1])  # only that scene changed
+        self.assertEqual(after[0]["shots"][0]["id"], scenes[0]["shots"][0]["id"])
+        self.assertEqual(len(after[0]["shots"][0]["stills"]), 1)
 
         for body in ({"video": video["id"], "idea": " "}, {"video": video["id"], "idea": "x", "scenes": 9},
                      {"video": video["id"], "idea": "x", "shots": 0}, {"video": video["id"], "idea": "x", "scenes": True}):
