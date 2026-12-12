@@ -7,6 +7,7 @@ Nothing is sent to Agnes, nothing is billed, and your real projects are untouche
 
 import http.client
 import json
+import socket
 import sys
 import tempfile
 import threading
@@ -211,6 +212,28 @@ class StudioTest(unittest.TestCase):
         _, _, response = self.call("GET", "/")
         self.assertIn("default-src 'self'", response.getheader("Content-Security-Policy"))
         self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+
+    def test_the_studio_can_be_installed_as_an_app(self):
+        code, page, _ = self.call("GET", "/")
+        self.assertIn(b'rel="manifest" href="/manifest.webmanifest"', page)
+        code, manifest, response = self.call("GET", "/manifest.webmanifest")
+        self.assertEqual((code, response.getheader("Content-Type")), (200, "application/manifest+json"))
+        self.assertEqual((manifest["start_url"], manifest["display"]), ("/", "standalone"))
+        sizes = set()
+        for icon in manifest["icons"]:
+            code, data, response = self.call("GET", icon["src"])
+            self.assertEqual((code, response.getheader("Content-Type"), data[:8]), (200, "image/png", PNG[:8]), icon["src"])
+            sizes.add(icon["sizes"])
+        self.assertTrue({"192x192", "512x512"} <= sizes)  # what browsers need before they offer "Install"
+
+    def test_the_launcher_finds_a_running_studio(self):
+        import video_studio
+        self.assertTrue(video_studio.running_studio(self.port))
+        self.assertFalse(video_studio.running_studio(self.fake.server_port))  # something else answers there
+        with socket.socket() as spare:
+            spare.bind(("127.0.0.1", 0))
+            free = spare.getsockname()[1]
+        self.assertFalse(video_studio.running_studio(free))  # nothing answers there
 
     def test_reference_upload_checks_the_file(self):
         self.assertEqual(self.call("POST", "/api/references", raw=b"not an image", headers={"X-Filename": "a.png"})[0], 400)

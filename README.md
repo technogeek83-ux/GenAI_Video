@@ -4,8 +4,15 @@ Make short videos with Agnes AI's free models, from a browser window on your own
 
 ## Start
 
-Double-click `start_studio.bat` (or run `python video_studio.py`). The studio opens at
+Double-click `start_studio.bat` (or run `python video_studio.py`). The studio opens in its own
+app window (Microsoft Edge or Chrome in app mode: no tabs or address bar), at
 http://127.0.0.1:8765. Keep the black window open while you work; closing it stops the studio.
+Starting it again while it runs just opens another window onto the same studio.
+Add `--tab` to open a normal browser tab instead.
+
+To install it like an app, with a Start menu entry: in Edge open *Apps → Install this site as
+an app*, or in Chrome *Cast, save and share → Install page as app*. The installed app is a
+window onto the studio, so start the studio first (the `.bat`); it looks for port 8765.
 
 Your API key goes in `C:\workspace\.env` (one folder above this project):
 

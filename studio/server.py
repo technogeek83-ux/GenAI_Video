@@ -22,6 +22,7 @@ CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 's
 
 mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("application/manifest+json", ".webmanifest")  # makes the studio installable as an app
 
 ID = r"([a-z0-9-]{1,60})"
 SHOT = r"(s[0-9a-z]{1,12})"
