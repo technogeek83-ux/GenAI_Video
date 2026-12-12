@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235546e8'/%3E%3Cpath d='M12 9l11 7-11 7z' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 9.5l5 2.5-5 2.5z" fill="currentColor"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 10l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2m-7 0l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path d="M4 17l5-4 4 3 3-2 4 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z" fill="currentColor"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="brand"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg><span>Video Studio</span></div>
+  <nav class="tabs" aria-label="Sections">
+    <button class="tab" data-view="studio" aria-current="page">Studio</button>
+    <button class="tab" data-view="library">Library</button>
+    <button class="tab" data-view="settings">Settings</button>
+  </nav>
+  <div class="topbar-right">
+    <span id="keyChip" class="chip" hidden></span>
+    <button id="jobsButton" class="btn" aria-expanded="false" aria-controls="jobTray">Jobs <span id="jobsBadge" class="badge" hidden>0</span></button>
+  </div>
+</header>
+
+<main id="main">
+  <section id="viewStudio" class="view studio">
+    <aside class="projects" aria-label="Projects">
+      <div class="projects-head">
+        <h2>Projects</h2>
+        <button id="newProject" class="btn primary small"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New</button>
+      </div>
+      <ul id="projectList" class="project-list"></ul>
+    </aside>
+    <div id="workspace" class="workspace"></div>
+  </section>
+
+  <section id="viewLibrary" class="view" hidden>
+    <div class="page-head">
+      <div><h1>Library</h1><p class="hint">Every image and video in the output folder, including your earlier batch runs.</p></div>
+      <div class="filters" role="group" aria-label="Filter">
+        <button class="chip-button" data-filter="all" aria-pressed="true">All</button>
+        <button class="chip-button" data-filter="image" aria-pressed="false">Images</button>
+        <button class="chip-button" data-filter="video" aria-pressed="false">Videos</button>
+        <label class="sr-only" for="folderFilter">Folder</label>
+        <select id="folderFilter"></select>
+      </div>
+    </div>
+    <div id="libraryGrid" class="grid"></div>
+    <p id="libraryEmpty" class="empty-note" hidden>Nothing here yet. Things you make in the studio appear here.</p>
+  </section>
+
+  <section id="viewSettings" class="view narrow" hidden>
+    <div class="page-head"><div><h1>Settings</h1><p class="hint">Where things are and what the studio uses.</p></div></div>
+    <div class="cards">
+      <section class="card">
+        <h2>Connection</h2>
+        <p id="keyLine" class="line"></p>
+        <p class="hint">The key lives in the <code>.env</code> file one folder above this project and never reaches your browser.</p>
+        <div class="row"><button id="testConnection" class="btn">Test connection</button><span id="testResult" class="line" role="status"></span></div>
+      </section>
+      <section class="card">
+        <h2>Models</h2>
+        <ul class="plain">
+          <li><strong>agnes-3.0-flash</strong> <span class="chip free">Free</span><br><span class="hint">Writes your shots</span></li>
+          <li><strong>agnes-image-2.5-flash</strong> <span class="chip free">Free</span><br><span class="hint">Stills (2.1 and 2.0 also available per project)</span></li>
+          <li><strong>agnes-video-2.5-flash</strong> <span class="chip free">Free promotion</span><br><span class="hint">Videos, 720P, 4 to 12 seconds</span></li>
+        </ul>
+        <p class="hint">Prices were checked on 11 December 2026. Free promotions can end, so check Agnes's pricing page if you are unsure.</p>
+      </section>
+      <section class="card">
+        <h2>Good to know</h2>
+        <ul class="bullets">
+          <li>Videos are made one at a time. When Agnes's free queue is full, the studio waits and retries for up to an hour.</li>
+          <li>A video usually takes 6 to 10 minutes once it is accepted. You can close the tab; the studio keeps working while this window stays open.</li>
+          <li>If you stop the studio mid-video, it picks the video up again next time.</li>
+        </ul>
+      </section>
+      <section class="card">
+        <h2>Files</h2>
+        <p id="folderLine" class="line"></p>
+        <p id="ffmpegLine" class="line"></p>
+      </section>
+    </div>
+  </section>
+</main>
+
+<aside id="jobTray" class="tray" hidden aria-label="Jobs">
+  <div class="tray-head"><h2>Jobs</h2><button id="closeTray" class="btn icon ghost" aria-label="Close jobs"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <ul id="jobList" class="job-list"></ul>
+  <p id="jobEmpty" class="hint pad">Nothing running. Jobs you start appear here.</p>
+</aside>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+<dialog id="confirmDialog" aria-labelledby="confirmTitle">
+  <form method="dialog" class="dialog">
+    <h2 id="confirmTitle"></h2>
+    <p id="confirmBody"></p>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn">Cancel</button>
+      <button id="confirmOk" value="ok" class="btn primary">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="newDialog" aria-labelledby="newTitle">
+  <form method="dialog" id="newForm" class="dialog">
+    <h2 id="newTitle">New project</h2>
+    <label class="field"><span>Name</span><input id="newName" maxlength="120" placeholder="Petals" autocomplete="off" required></label>
+    <label class="field"><span>Shape</span><select id="newRatio"></select></label>
+    <div class="dialog-actions">
+      <button id="newCancel" type="button" class="btn">Cancel</button>
+      <button id="newCreate" value="ok" class="btn primary">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="refDialog" class="wide" aria-labelledby="refTitle">
+  <div class="dialog">
+    <h2 id="refTitle">Add a reference photo</h2>
+    <p class="hint">Agnes keeps this person's face in every still you make for the project. Use a clear photo of one person.</p>
+    <label id="dropZone" class="dropzone" for="refFile">
+      <svg class="icon big" aria-hidden="true"><use href="#i-image"/></svg>
+      <strong>Drop a PNG or JPG here</strong>
+      <span class="hint">or click to browse (up to 10 MB)</span>
+      <input id="refFile" type="file" accept="image/png,image/jpeg" class="sr-only">
+    </label>
+    <h3>Or pick one you already have</h3>
+    <div id="refGrid" class="grid small"></div>
+    <p id="refEmpty" class="hint" hidden>No images yet.</p>
+    <div class="dialog-actions"><button id="refClose" class="btn">Close</button></div>
+  </div>
+</dialog>
+
+<dialog id="viewer" class="wide" aria-labelledby="viewerTitle">
+  <div class="dialog viewer">
+    <div id="viewerMedia" class="viewer-media"></div>
+    <div class="viewer-info">
+      <h2 id="viewerTitle"></h2>
+      <p id="viewerMeta" class="hint"></p>
+      <div class="dialog-actions">
+        <button id="useRef" class="btn" hidden>Add as reference</button>
+        <a id="viewerDownload" class="btn" download><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+        <button id="viewerClose" class="btn primary">Close</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<template id="tplEmpty">
+  <div class="welcome">
+    <svg class="icon hero" aria-hidden="true"><use href="#i-film"/></svg>
+    <h1>Make your first video</h1>
+    <p>Describe an idea, let the AI write the shots, make a still for each one, then bring the stills to life.</p>
+    <ol class="steps">
+      <li><strong>Write</strong><span>An idea becomes a shot list</span></li>
+      <li><strong>Still</strong><span>See each shot as a picture first</span></li>
+      <li><strong>Animate</strong><span>Turn the best stills into video</span></li>
+    </ol>
+    <button class="btn primary big start"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New project</button>
+  </div>
+</template>
+
+<template id="tplProject">
+  <div class="project">
+    <div class="project-head">
+      <input class="title-input" aria-label="Project name" maxlength="120">
+      <div class="head-actions">
+        <span class="save-state" role="status"></span>
+        <button class="btn ghost open-folder"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Open folder</button>
+        <button class="btn ghost danger-text delete-project">Delete</button>
+      </div>
+    </div>
+    <div class="settings-bar">
+      <label>Shape <select class="ratio"></select></label>
+      <label>Video length <select class="seconds"></select></label>
+      <label>Still model <select class="model"></select></label>
+    </div>
+
+    <details class="panel story" open>
+      <summary><h2>Story</h2><span class="hint">Describe the idea. The AI writes the shots.</span></summary>
+      <div class="story-grid">
+        <label class="field idea"><span>Idea</span><textarea class="idea-input" rows="4" maxlength="4000" placeholder="A woman walks through cherry blossoms, catches a falling petal, turns and smiles at the person she loves."></textarea></label>
+        <div class="look">
+          <label class="field"><span>Character <em>repeated in every shot</em></span><textarea class="character-input" rows="2" maxlength="1500" placeholder="An adult woman, 25, long black hair with wispy bangs"></textarea></label>
+          <label class="field"><span>Outfit <em>same design in every shot</em></span><textarea class="outfit-input" rows="2" maxlength="1500" placeholder="Leave empty and the AI will design one"></textarea></label>
+          <label class="field"><span>Style</span><input class="style-input" maxlength="500"></label>
+        </div>
+        <div class="reference">
+          <div class="ref-head">
+            <div>
+              <strong>Reference photos</strong>
+              <p class="hint">Up to 5. Every still is based on them, so a face and an outfit stay the same. For videos, only stills made by Agnes can be used.</p>
+            </div>
+            <button class="btn choose-ref">Add photo</button>
+          </div>
+          <ul class="ref-list" aria-label="Reference photos"></ul>
+        </div>
+      </div>
+      <div class="story-actions">
+        <label class="inline">Shots <input class="count-input" type="number" min="1" max="12" value="4"></label>
+        <button class="btn primary write-shots"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Write shots with AI</button>
+      </div>
+    </details>
+
+    <section class="board">
+      <div class="board-head">
+        <h2>Storyboard <span class="count shot-count"></span></h2>
+        <div class="board-actions">
+          <button class="btn all-stills">Make all stills</button>
+          <button class="btn all-videos">Animate all</button>
+          <button class="btn export-movie" hidden>Export movie</button>
+          <button class="btn add-shot"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add shot</button>
+        </div>
+      </div>
+      <div class="shots"></div>
+      <div class="empty-board">
+        <p><strong>No shots yet.</strong></p>
+        <p class="hint">Write your idea above and choose <em>Write shots with AI</em>, or add a shot and write the prompt yourself.</p>
+      </div>
+    </section>
+  </div>
+</template>
+
+<template id="tplShot">
+  <article class="shot">
+    <div class="stage">
+      <div class="stage-media"></div>
+      <div class="stage-tabs" role="group" aria-label="Show">
+        <button class="tab-still" aria-pressed="true">Still</button>
+        <button class="tab-video" aria-pressed="false">Video</button>
+      </div>
+      <div class="busy" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span class="busy-text"></span>
+        <span class="bar" hidden><span class="bar-fill"></span></span>
+      </div>
+    </div>
+    <div class="shot-body">
+      <div class="shot-top">
+        <h3 class="shot-num"></h3>
+        <div class="shot-tools">
+          <button class="btn icon ghost move-up"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+          <button class="btn icon ghost move-down"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+          <button class="btn icon ghost remove-shot"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+        </div>
+      </div>
+      <textarea class="prompt" rows="3" maxlength="4000" placeholder="Describe this moment: the action, expression, setting, light and camera."></textarea>
+      <details class="full"><summary>Full prompt sent to Agnes</summary><p class="mono"></p></details>
+      <div class="versions" hidden>
+        <div class="strip stills-strip" aria-label="Still versions"></div>
+        <div class="strip videos-strip" aria-label="Video versions"></div>
+      </div>
+      <div class="shot-actions">
+        <button class="btn make-still"></button>
+        <button class="btn primary animate">Animate still</button>
+        <button class="btn ref-video" title="Uses this shot's still plus the reference photos Agnes made">Animate from references</button>
+        <button class="btn text-video">Video from text</button>
+        <button class="btn check-again" hidden>Check again</button>
+        <a class="btn ghost download" download hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+      </div>
+      <p class="shot-status" role="status"></p>
+    </div>
+  </article>
+</template>
+
+<script src="/app.js"></script>
+</body>
+</html>

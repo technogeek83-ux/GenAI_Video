@@ -1,0 +1,30 @@
+# Secrets (the real key lives one folder up, but never commit one by accident)
+.env
+.env.*
+*.key
+
+# User data: prompts, briefs, reference photos, archives
+input/prompts/*
+input/briefs/*
+input/references/*
+input/_archive/*
+
+# User data: everything the studio and batch scripts generate
+output/*
+
+# Keep the empty folders so the layout stays intact
+!input/prompts/.gitkeep
+!input/briefs/.gitkeep
+!input/references/.gitkeep
+!input/_archive/.gitkeep
+!output/.gitkeep
+
+# Python / editor / OS noise
+__pycache__/
+*.pyc
+.venv/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+.claude/
