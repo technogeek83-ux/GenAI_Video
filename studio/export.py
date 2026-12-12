@@ -18,11 +18,11 @@ def check_available():
         raise Invalid("Exporting needs ffmpeg, which was not found on this computer.")
 
 
-def join_clips(job, clips, folder):
-    """Write folder/movie-<time>.mp4 from the clips and return its path."""
+def join_clips(job, clips, folder, stem="movie"):
+    """Write folder/<stem>-<time>.mp4 from the clips and return its path."""
     folder.mkdir(exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    listing, target = folder / f"clips-{stamp}.txt", folder / f"movie-{stamp}.mp4"
+    listing, target = folder / f"clips-{stamp}.txt", folder / f"{stem}-{stamp}.mp4"
     listing.write_text("".join(concat_line(clip) + "\n" for clip in clips), encoding="utf-8")
     job.say(f"Joining {len(clips)} clips")
     base = ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]

@@ -3,11 +3,21 @@
 Each project is a folder under output/ holding project.json plus its images and
 videos. Results of the command-line tools live in output/batch/ and, like everything else
 under output/, show up in the library.
+
+A project is a tree, the way a film crew organises one:
+
+    project  the production's bible: character, wardrobe, look, cast references
+      video  one cut you export, with its own shape (ratio) and idea
+        scene  one place and time: heading, setting and light, costume change, place references
+          shot  one camera setup: action, framing, movement, length, stills, takes
+
+Ids are unique across the whole project, so a shot can be found from its id alone.
 """
 
 import json
 import os
 import re
+import secrets
 import shutil
 import threading
 import time
@@ -25,6 +35,7 @@ DEFAULT_STYLE = "Cinematic, natural skin texture, photorealistic"
 MEDIA_KINDS = {".png": "image", ".jpg": "image", ".jpeg": "image", ".mp4": "video", ".webm": "video"}
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_REFERENCES = 5  # the video model takes at most 5 reference images
+MAX_VIDEOS, MAX_SCENES, MAX_SHOTS = 12, 30, 200  # per project; shots across all videos
 ROLES = {  # what a reference photo is for, and how the prompt says so
     "face": "the person's face: keep this exact face and identity",
     "outfit": "the outfit: wear exactly this design",
@@ -33,16 +44,74 @@ ROLES = {  # what a reference photo is for, and how the prompt says so
     "other": "an extra reference",
 }
 
+# Camera language. key: (label in the studio, words in the prompt). "" means "leave it to the prompt".
+FRAMINGS = {
+    "": ("Auto", ""),
+    "extreme-wide": ("Extreme wide", "Extreme wide shot"),
+    "wide": ("Wide", "Wide shot"),
+    "medium": ("Medium", "Medium shot"),
+    "medium-close": ("Medium close-up", "Medium close-up"),
+    "close-up": ("Close-up", "Close-up"),
+    "extreme-close": ("Extreme close-up", "Extreme close-up"),
+    "over-shoulder": ("Over the shoulder", "Over-the-shoulder shot"),
+    "pov": ("Point of view", "Point-of-view shot"),
+    "insert": ("Insert detail", "Insert shot of a detail"),
+}
+MOVEMENTS = {  # only in video prompts: a still can't move
+    "": ("Auto", ""),
+    "static": ("Locked off", "locked-off static camera"),
+    "push-in": ("Push in", "slow push in toward the subject"),
+    "pull-out": ("Pull out", "slow pull out revealing the space"),
+    "pan-left": ("Pan left", "smooth pan left"),
+    "pan-right": ("Pan right", "smooth pan right"),
+    "tilt-up": ("Tilt up", "slow tilt up"),
+    "tilt-down": ("Tilt down", "slow tilt down"),
+    "tracking": ("Tracking", "tracking shot following the subject"),
+    "orbit": ("Orbit", "slow orbit around the subject"),
+    "handheld": ("Handheld", "gentle handheld movement"),
+    "crane": ("Crane up", "crane shot rising up"),
+}
+# The writer's own words mapped to a key; first match wins, so the specific ones come first.
+FRAMING_WORDS = [
+    ("extreme close", "extreme-close"), ("ecu", "extreme-close"), ("extreme wide", "extreme-wide"),
+    ("medium close", "medium-close"), ("mcu", "medium-close"), ("close", "close-up"),
+    ("over the shoulder", "over-shoulder"), ("over-the-shoulder", "over-shoulder"), ("ots", "over-shoulder"),
+    ("point of view", "pov"), ("point-of-view", "pov"), ("pov", "pov"), ("insert", "insert"), ("detail", "insert"),
+    ("medium", "medium"), ("mid", "medium"), ("wide", "wide"), ("establishing", "wide"), ("long", "wide"),
+]
+MOVEMENT_WORDS = [
+    ("push", "push-in"), ("dolly in", "push-in"), ("move in", "push-in"), ("pull", "pull-out"),
+    ("dolly out", "pull-out"), ("pan left", "pan-left"), ("pan right", "pan-right"), ("pan", "pan-right"),
+    ("tilt up", "tilt-up"), ("tilt down", "tilt-down"), ("track", "tracking"), ("follow", "tracking"),
+    ("orbit", "orbit"), ("arc", "orbit"), ("handheld", "handheld"), ("hand-held", "handheld"),
+    ("crane", "crane"), ("jib", "crane"), ("static", "static"), ("locked", "static"), ("still", "static"),
+]
+
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,59}$")
 SHOT_ID = re.compile(r"^s[0-9a-z]{1,12}$")
+SCENE_ID = re.compile(r"^c[0-9a-z]{1,12}$")
+VIDEO_ID = re.compile(r"^v[0-9a-z]{1,12}$")
 
 
 def now():
     return int(time.time())
 
 
-def new_shot(shot_id, prompt=""):
-    return {"id": shot_id, "prompt": prompt, "stills": [], "chosen": None, "videos": [], "pending": None}
+def new_id(prefix):
+    return prefix + secrets.token_hex(3)
+
+
+def new_shot(shot_id, prompt="", framing="", movement=""):
+    return {"id": shot_id, "prompt": prompt, "framing": framing, "movement": movement, "seconds": None,
+            "stills": [], "chosen": None, "videos": [], "take": None, "pending": None}
+
+
+def new_scene(scene_id, heading="", setting=""):
+    return {"id": scene_id, "heading": heading, "setting": setting, "outfit": "", "references": [], "shots": []}
+
+
+def new_video(video_id, title="Main cut", ratio="16:9", seconds=5):
+    return {"id": video_id, "title": title, "idea": "", "ratio": ratio, "seconds": seconds, "scenes": []}
 
 
 def text(value, field, limit):
@@ -53,13 +122,83 @@ def text(value, field, limit):
     return value.strip()
 
 
-def compose_prompt(project, shot):
-    """The full text sent to Agnes: character, shot, style, then the shared outfit."""
+def seconds_value(value, field="length", allow_none=False):
+    if value is None and allow_none:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or not 4 <= value <= 12:
+        raise Invalid(f"{field} must be 4 to 12 seconds")
+    return value
+
+
+# ---- walking the tree --------------------------------------------------------------
+
+
+def iter_shots(project):
+    """Every (video, scene, shot), in cut order."""
+    for video in project["videos"]:
+        for scene in video["scenes"]:
+            for shot in scene["shots"]:
+                yield video, scene, shot
+
+
+def locate(project, sid):
+    """(video, scene, shot) for a shot id, or (None, None, None)."""
+    for found in iter_shots(project):
+        if found[2]["id"] == sid:
+            return found
+    return None, None, None
+
+
+def video_of(project, vid):
+    return next((video for video in project["videos"] if video["id"] == vid), None)
+
+
+def shot_number(video, sid):
+    """'2.3' for the third shot of the second scene, the way a slate reads."""
+    for s_index, scene in enumerate(video["scenes"], 1):
+        for t_index, shot in enumerate(scene["shots"], 1):
+            if shot["id"] == sid:
+                return f"{s_index}.{t_index}"
+    return "?"
+
+
+def shot_seconds(video, shot):
+    return shot["seconds"] or video["seconds"]
+
+
+def chosen_take(shot):
+    """The video of a shot that goes into the cut: the chosen take, else the newest."""
+    if not shot["videos"]:
+        return None
+    take = shot["take"]
+    return shot["videos"][take if take is not None and take < len(shot["videos"]) else -1]
+
+
+# ---- prompts -----------------------------------------------------------------------
+
+
+def _sentence(part):
+    return part.strip().rstrip(".").strip()
+
+
+def compose_prompt(project, scene, shot, motion=False):
+    """The full text sent to Agnes, each layer written once.
+
+    Character, the shot's action, the scene's setting, framing, (for video) camera
+    movement, the project's look, then the wardrobe: the scene's costume if it has one,
+    else the project's outfit, worded so every shot keeps exactly the same design.
+    """
     story = project["story"]
-    parts = [p.strip().rstrip(".") for p in (story["character"], shot["prompt"], story["style"]) if p.strip()]
-    result = ". ".join(parts)
-    if story["outfit"].strip():
-        result += f". Outfit, exactly the same design in every shot: {story['outfit'].strip().rstrip('.')}"
+    framing = FRAMINGS.get(shot["framing"], FRAMINGS[""])[1]
+    movement = MOVEMENTS.get(shot["movement"], MOVEMENTS[""])[1] if motion else ""
+    parts = [story["character"], shot["prompt"]]
+    if scene["setting"].strip():
+        parts.append("Setting: " + _sentence(scene["setting"]))
+    parts += [framing, f"Camera: {movement}" if movement else "", story["style"]]
+    result = ". ".join(_sentence(p) for p in parts if _sentence(p))
+    outfit = _sentence(scene["outfit"]) or _sentence(story["outfit"])
+    if outfit:
+        result += f". Outfit, exactly the same design in every shot: {outfit}"
     return result + "." if result else ""
 
 
@@ -72,6 +211,21 @@ def reference_note(references, label):
     """One sentence telling the model what each reference image is, or "" if there are none."""
     phrases = reference_phrases(references, label)
     return "Reference images: " + "; ".join(phrases) + ". " if phrases else ""
+
+
+def shot_references(project, scene):
+    """(references for this shot, how many were left out): the cast first, then the scene's places."""
+    combined = []
+    for ref in project["references"] + scene["references"]:
+        if all(r["file"] != ref["file"] for r in combined):
+            combined.append(ref)
+    return combined[:MAX_REFERENCES], max(0, len(combined) - MAX_REFERENCES)
+
+
+def camera_key(words, table):
+    """Map the writer's words ("Slow push-in") to a camera key, or "" if nothing matches."""
+    lowered = (words or "").lower()
+    return next((key for word, key in table if re.search(rf"\b{re.escape(word)}", lowered)), "")
 
 
 def sniff_image(data):
@@ -131,14 +285,29 @@ class Store:
         settings.setdefault("ratio", "16:9")
         settings.setdefault("image_model", IMAGE_MODELS[0])
         story = project.setdefault("story", {})
-        for field, default in (("idea", ""), ("character", ""), ("outfit", ""), ("style", DEFAULT_STYLE)):
+        for field, default in (("character", ""), ("outfit", ""), ("style", DEFAULT_STYLE)):
             story.setdefault(field, default)
         legacy = project.pop("reference", None)  # older projects had one reference photo
         project.setdefault("references", [{"file": legacy, "role": "face"}] if legacy else [])
-        project.setdefault("shots", [])
-        for shot in project["shots"]:
-            for field, default in (("prompt", ""), ("stills", []), ("chosen", None), ("videos", []), ("pending", None)):
-                shot.setdefault(field, default)
+        if "videos" not in project:  # older projects were one flat list of shots
+            video = new_video("v1", "Main cut", settings["ratio"], settings["seconds"])
+            video["idea"] = story.get("idea", "")
+            scene = new_scene("c1", "Scene 1")
+            scene["shots"] = project.get("shots", [])
+            video["scenes"] = [scene]
+            project["videos"] = [video]
+        project.pop("shots", None)
+        story.pop("idea", None)
+        for video in project["videos"]:
+            for field, default in (("title", "Untitled video"), ("idea", ""), ("ratio", settings["ratio"]),
+                                   ("seconds", settings["seconds"]), ("scenes", [])):
+                video.setdefault(field, default)
+            for scene in video["scenes"]:
+                for field, default in (("heading", ""), ("setting", ""), ("outfit", ""), ("references", []), ("shots", [])):
+                    scene.setdefault(field, default)
+                for shot in scene["shots"]:
+                    for field, default in new_shot("").items():
+                        shot.setdefault(field, default if not isinstance(default, list) else [])
         project["id"] = folder.name
         return project
 
@@ -175,7 +344,9 @@ class Store:
             folder = self.output / slug
             (folder / "images").mkdir(parents=True)
             (folder / "videos").mkdir()
-            project = {"title": title, "created": now(), "settings": {"ratio": ratio}, "shots": []}
+            video = new_video(new_id("v"), "Main cut", ratio)
+            video["scenes"] = [new_scene(new_id("c"), "Scene 1")]
+            project = {"title": title, "created": now(), "settings": {"ratio": ratio}, "videos": [video]}
             (folder / "project.json").write_text(json.dumps(project), encoding="utf-8")
             project = self._load(folder)
             self.save(slug, project)
@@ -191,16 +362,104 @@ class Store:
                     project = self._load(folder)
                 except (OSError, ValueError):
                     continue
-                thumb = None
-                for shot in project["shots"]:
-                    if shot["chosen"] is not None and shot["chosen"] < len(shot["stills"]):
+                thumb, shots = None, 0
+                for _, _, shot in iter_shots(project):
+                    shots += 1
+                    if not thumb and shot["chosen"] is not None and shot["chosen"] < len(shot["stills"]):
                         thumb = shot["stills"][shot["chosen"]]["file"]
-                        break
                 summaries.append({
-                    "id": folder.name, "title": project["title"], "shots": len(project["shots"]),
-                    "updated": int((folder / "project.json").stat().st_mtime), "thumb": thumb,
+                    "id": folder.name, "title": project["title"], "videos": len(project["videos"]),
+                    "shots": shots, "updated": int((folder / "project.json").stat().st_mtime), "thumb": thumb,
                 })
         return sorted(summaries, key=lambda s: -s["updated"])
+
+    # ---- edits from the browser -----------------------------------------------
+
+    def _references(self, incoming, field="reference photos"):
+        if not isinstance(incoming, list) or len(incoming) > MAX_REFERENCES:
+            raise Invalid(f"choose at most {MAX_REFERENCES} {field}")
+        refs = []
+        for item in incoming:
+            if not isinstance(item, dict) or item.get("role", "other") not in ROLES:
+                raise Invalid("a reference photo needs a file and a role")
+            path = self.resolve_media(item.get("file"))
+            if path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+                raise Invalid("a reference must be a PNG or JPG image")
+            rel = self.rel(path)
+            if any(r["file"] == rel for r in refs):
+                raise Invalid("the same photo is listed twice")
+            refs.append({"file": rel, "role": item.get("role", "other")})
+        return refs
+
+    @staticmethod
+    def _items(incoming, pattern, what, limit, seen):
+        """Check a list of {id: ...} from the browser: valid, unique ids across the project."""
+        if not isinstance(incoming, list) or len(incoming) > limit:
+            raise Invalid(f"{what}s must be a list of at most {limit}")
+        for item in incoming:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not pattern.match(item["id"]):
+                raise Invalid(f"a {what} has an invalid id")
+            if item["id"] in seen:
+                raise Invalid(f"duplicate {what} id")
+            seen.add(item["id"])
+        return incoming
+
+    def _videos(self, project, incoming):
+        """Rebuild the tree from the browser's order and text. Media and job state stay the server's:
+        they are reattached by id, so a shot moved to another scene or video keeps its stills and takes."""
+        old_videos = {v["id"]: v for v in project["videos"]}
+        old_scenes = {c["id"]: c for v in project["videos"] for c in v["scenes"]}
+        old_shots = {s["id"]: s for _, _, s in iter_shots(project)}
+        seen, scene_count, shot_count = set(), 0, 0
+        videos = []
+        for item in self._items(incoming, VIDEO_ID, "video", MAX_VIDEOS, seen):
+            video = old_videos.get(item["id"]) or new_video(item["id"], ratio=project["settings"]["ratio"],
+                                                            seconds=project["settings"]["seconds"])
+            if "title" in item:
+                video["title"] = text(item["title"], "video title", 120) or "Untitled video"
+            if "idea" in item:
+                video["idea"] = text(item["idea"], "idea", 4000)
+            if "ratio" in item:
+                if item["ratio"] not in RATIOS:
+                    raise Invalid("unsupported aspect ratio")
+                video["ratio"] = item["ratio"]
+            if "seconds" in item:
+                video["seconds"] = seconds_value(item["seconds"], "default shot length")
+            scenes = []
+            for c_item in self._items(item.get("scenes", []), SCENE_ID, "scene", MAX_SCENES, seen):
+                scene_count += 1
+                scene = old_scenes.get(c_item["id"]) or new_scene(c_item["id"])
+                for field, limit in (("heading", 200), ("setting", 1500), ("outfit", 1500)):
+                    if field in c_item:
+                        scene[field] = text(c_item[field], f"scene {field}", limit)
+                if "references" in c_item:
+                    scene["references"] = self._references(c_item["references"], "scene reference photos")
+                shots = []
+                for s_item in self._items(c_item.get("shots", []), SHOT_ID, "shot", MAX_SHOTS, seen):
+                    shot_count += 1
+                    shot = old_shots.get(s_item["id"]) or new_shot(s_item["id"])
+                    if "prompt" in s_item:
+                        shot["prompt"] = text(s_item["prompt"], "prompt", 4000)
+                    if "framing" in s_item:
+                        if s_item["framing"] not in FRAMINGS:
+                            raise Invalid("unknown framing")
+                        shot["framing"] = s_item["framing"]
+                    if "movement" in s_item:
+                        if s_item["movement"] not in MOVEMENTS:
+                            raise Invalid("unknown camera movement")
+                        shot["movement"] = s_item["movement"]
+                    if "seconds" in s_item:
+                        shot["seconds"] = seconds_value(s_item["seconds"], "shot length", allow_none=True)
+                    shots.append(shot)
+                scene["shots"] = shots
+                scenes.append(scene)
+            video["scenes"] = scenes
+            videos.append(video)
+        if scene_count > MAX_SCENES or shot_count > MAX_SHOTS:
+            raise Invalid(f"a project holds at most {MAX_SCENES} scenes and {MAX_SHOTS} shots")
+        if not videos:
+            raise Invalid("a project needs at least one video")
+        return videos
 
     def update_editable(self, pid, data):
         """Apply what the browser may change. Media and job state are never taken from the browser."""
@@ -219,9 +478,7 @@ class Store:
                         raise Invalid("unsupported aspect ratio")
                     project["settings"]["ratio"] = s["ratio"]
                 if "seconds" in s:
-                    if not isinstance(s["seconds"], int) or isinstance(s["seconds"], bool) or not 4 <= s["seconds"] <= 12:
-                        raise Invalid("length must be 4 to 12 seconds")
-                    project["settings"]["seconds"] = s["seconds"]
+                    project["settings"]["seconds"] = seconds_value(s["seconds"])
                 if "image_model" in s:
                     if s["image_model"] not in IMAGE_MODELS:
                         raise Invalid("unsupported image model")
@@ -230,42 +487,13 @@ class Store:
                 s = data["story"]
                 if not isinstance(s, dict):
                     raise Invalid("story must be an object")
-                for field, limit in (("idea", 4000), ("character", 1500), ("outfit", 1500), ("style", 500)):
+                for field, limit in (("character", 1500), ("outfit", 1500), ("style", 500)):
                     if field in s:
                         project["story"][field] = text(s[field], field, limit)
             if "references" in data:
-                incoming = data["references"]
-                if not isinstance(incoming, list) or len(incoming) > MAX_REFERENCES:
-                    raise Invalid(f"choose at most {MAX_REFERENCES} reference photos")
-                refs = []
-                for item in incoming:
-                    if not isinstance(item, dict) or item.get("role", "other") not in ROLES:
-                        raise Invalid("a reference photo needs a file and a role")
-                    path = self.resolve_media(item.get("file"))
-                    if path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
-                        raise Invalid("a reference must be a PNG or JPG image")
-                    rel = self.rel(path)
-                    if any(r["file"] == rel for r in refs):
-                        raise Invalid("the same photo is listed twice")
-                    refs.append({"file": rel, "role": item.get("role", "other")})
-                project["references"] = refs
-            if "shots" in data:
-                incoming = data["shots"]
-                if not isinstance(incoming, list) or len(incoming) > 40:
-                    raise Invalid("shots must be a list of at most 40")
-                existing = {shot["id"]: shot for shot in project["shots"]}
-                shots, seen = [], set()
-                for item in incoming:
-                    if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not SHOT_ID.match(item["id"]):
-                        raise Invalid("a shot has an invalid id")
-                    if item["id"] in seen:
-                        raise Invalid("duplicate shot id")
-                    seen.add(item["id"])
-                    shot = existing.get(item["id"]) or new_shot(item["id"])
-                    if "prompt" in item:
-                        shot["prompt"] = text(item["prompt"], "prompt", 4000)
-                    shots.append(shot)
-                project["shots"] = shots
+                project["references"] = self._references(data["references"])
+            if "videos" in data:
+                project["videos"] = self._videos(project, data["videos"])
 
         return self.mutate(pid, change)
 

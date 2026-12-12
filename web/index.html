@@ -133,7 +133,7 @@
 <dialog id="refDialog" class="wide" aria-labelledby="refTitle">
   <div class="dialog">
     <h2 id="refTitle">Add a reference photo</h2>
-    <p class="hint">Agnes keeps this person's face in every still you make for the project. Use a clear photo of one person.</p>
+    <p class="hint">Use a clear photo: a face, an outfit, a place or a look. Choose what it is for once it is added.</p>
     <label id="dropZone" class="dropzone" for="refFile">
       <svg class="icon big" aria-hidden="true"><use href="#i-image"/></svg>
       <strong>Drop a PNG or JPG here</strong>
@@ -165,12 +165,12 @@
 <template id="tplEmpty">
   <div class="welcome">
     <svg class="icon hero" aria-hidden="true"><use href="#i-film"/></svg>
-    <h1>Make your first video</h1>
-    <p>Describe an idea, let the AI write the shots, make a still for each one, then bring the stills to life.</p>
+    <h1>Make your first film</h1>
+    <p>Set up who is in it and how it looks, let the AI break your idea into scenes and shots, then shoot and cut.</p>
     <ol class="steps">
-      <li><strong>Write</strong><span>An idea becomes a shot list</span></li>
-      <li><strong>Still</strong><span>See each shot as a picture first</span></li>
-      <li><strong>Animate</strong><span>Turn the best stills into video</span></li>
+      <li><strong>Break down</strong><span>An idea becomes scenes and shots, with camera directions</span></li>
+      <li><strong>Shoot</strong><span>A still for every shot, then bring it to life</span></li>
+      <li><strong>Cut</strong><span>Pick the best take of each shot and export</span></li>
     </ol>
     <button class="btn primary big start"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New project</button>
   </div>
@@ -186,55 +186,107 @@
         <button class="btn ghost danger-text delete-project">Delete</button>
       </div>
     </div>
-    <div class="settings-bar">
-      <label>Shape <select class="ratio"></select></label>
-      <label>Video length <select class="seconds"></select></label>
-      <label>Still model <select class="model"></select></label>
-    </div>
 
-    <details class="panel story" open>
-      <summary><h2>Story</h2><span class="hint">Describe the idea. The AI writes the shots.</span></summary>
+    <details class="panel bible">
+      <summary><h2>Project bible</h2><span class="hint">Who is in it, what they wear and how it looks. Every shot inherits this.</span></summary>
       <div class="story-grid">
-        <label class="field idea"><span>Idea</span><textarea class="idea-input" rows="4" maxlength="4000" placeholder="A woman walks through cherry blossoms, catches a falling petal, turns and smiles at the person she loves."></textarea></label>
         <div class="look">
-          <label class="field"><span>Character <em>repeated in every shot</em></span><textarea class="character-input" rows="2" maxlength="1500" placeholder="An adult woman, 25, long black hair with wispy bangs"></textarea></label>
-          <label class="field"><span>Outfit <em>same design in every shot</em></span><textarea class="outfit-input" rows="2" maxlength="1500" placeholder="Leave empty and the AI will design one"></textarea></label>
-          <label class="field"><span>Style</span><input class="style-input" maxlength="500"></label>
+          <label class="field"><span>Character <em>in every shot</em></span><textarea class="character-input" rows="2" maxlength="1500" placeholder="An adult woman, 25, long black hair with wispy bangs"></textarea></label>
+          <label class="field"><span>Wardrobe <em>same design in every shot</em></span><textarea class="outfit-input" rows="2" maxlength="1500" placeholder="Leave empty and the AI will design one"></textarea></label>
+          <div class="pair">
+            <label class="field"><span>Look</span><input class="style-input" maxlength="500"></label>
+            <label class="field"><span>Still model</span><select class="model"></select></label>
+          </div>
         </div>
         <div class="reference">
           <div class="ref-head">
             <div>
-              <strong>Reference photos</strong>
-              <p class="hint">Up to 5. Every still is based on them, so a face and an outfit stay the same. For videos, only stills made by Agnes can be used.</p>
+              <strong>Cast references</strong>
+              <p class="hint">Up to 5 photos for faces, outfits or a look. Every still is based on them. For videos, only stills made by Agnes can be used.</p>
             </div>
             <button class="btn choose-ref">Add photo</button>
           </div>
-          <ul class="ref-list" aria-label="Reference photos"></ul>
+          <ul class="ref-list cast-refs" aria-label="Cast reference photos"></ul>
         </div>
-      </div>
-      <div class="story-actions">
-        <label class="inline">Shots <input class="count-input" type="number" min="1" max="12" value="4"></label>
-        <button class="btn primary write-shots"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Write shots with AI</button>
       </div>
     </details>
 
-    <section class="board">
-      <div class="board-head">
-        <h2>Storyboard <span class="count shot-count"></span></h2>
+    <div class="video-bar">
+      <div class="video-tabs" role="tablist" aria-label="Videos"></div>
+      <button class="btn small ghost new-video"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New video</button>
+    </div>
+
+    <section class="cut" aria-label="Video">
+      <div class="cut-head">
+        <div class="cut-title-wrap">
+          <input class="cut-title" aria-label="Video name" maxlength="120">
+          <span class="runtime"></span>
+        </div>
         <div class="board-actions">
           <button class="btn all-stills">Make all stills</button>
           <button class="btn all-videos">Animate all</button>
-          <button class="btn export-movie" hidden>Export movie</button>
-          <button class="btn add-shot"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add shot</button>
+          <button class="btn primary export-movie" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Export cut</button>
+          <button class="btn ghost danger-text delete-video">Delete video</button>
         </div>
       </div>
-      <div class="shots"></div>
-      <div class="empty-board">
-        <p><strong>No shots yet.</strong></p>
-        <p class="hint">Write your idea above and choose <em>Write shots with AI</em>, or add a shot and write the prompt yourself.</p>
+      <div class="settings-bar">
+        <label>Shape <select class="ratio"></select></label>
+        <label>Default shot length <select class="seconds"></select></label>
       </div>
+
+      <div class="timeline" aria-label="Timeline"></div>
+
+      <details class="panel writer">
+        <summary><h2>Write with AI</h2><span class="hint">Describe the idea. The AI breaks it into scenes and shots, with framing and camera moves.</span></summary>
+        <label class="field"><span>Idea</span><textarea class="idea-input" rows="3" maxlength="4000" placeholder="A woman walks through cherry blossoms, catches a falling petal, turns and smiles at the person she loves."></textarea></label>
+        <div class="story-actions">
+          <label class="inline">Scenes <input class="scene-count" type="number" min="1" max="8" value="2"></label>
+          <label class="inline">Shots per scene <input class="count-input" type="number" min="1" max="8" value="3"></label>
+          <button class="btn primary write-shots"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Write scenes</button>
+        </div>
+      </details>
+
+      <div class="scenes"></div>
+      <div class="empty-board" hidden>
+        <p><strong>No scenes yet.</strong></p>
+        <p class="hint">Describe your idea in <em>Write with AI</em>, or add a scene and write the shots yourself.</p>
+      </div>
+      <button class="btn add-scene"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add scene</button>
     </section>
   </div>
+</template>
+
+<template id="tplScene">
+  <section class="scene">
+    <div class="scene-head">
+      <span class="scene-num"></span>
+      <input class="scene-heading" maxlength="200" placeholder="Heading, e.g. Cherry grove at dusk">
+      <span class="scene-time"></span>
+      <div class="scene-tools">
+        <button class="btn small write-scene"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Write shots</button>
+        <button class="btn small scene-stills">Make stills</button>
+        <button class="btn icon ghost move-up"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+        <button class="btn icon ghost move-down"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+        <button class="btn icon ghost remove-scene"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+      </div>
+    </div>
+    <details class="scene-details">
+      <summary>Setting, costume and places <span class="scene-summary"></span></summary>
+      <div class="scene-grid">
+        <label class="field"><span>Setting and light <em>in every shot of this scene</em></span><textarea class="setting-input" rows="2" maxlength="1500" placeholder="A cobblestone path under cherry trees, late afternoon, soft backlight"></textarea></label>
+        <label class="field"><span>Costume change <em>optional</em></span><textarea class="costume-input" rows="2" maxlength="1500" placeholder="Empty: the wardrobe from the project bible"></textarea></label>
+        <div class="reference">
+          <div class="ref-head">
+            <div><strong>Place references</strong><p class="hint ref-room"></p></div>
+            <button class="btn small choose-place">Add photo</button>
+          </div>
+          <ul class="ref-list place-refs" aria-label="Place reference photos"></ul>
+        </div>
+      </div>
+    </details>
+    <div class="shots"></div>
+    <button class="btn ghost add-shot"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add shot</button>
+  </section>
 </template>
 
 <template id="tplShot">
@@ -245,6 +297,7 @@
         <button class="tab-still" aria-pressed="true">Still</button>
         <button class="tab-video" aria-pressed="false">Video</button>
       </div>
+      <span class="in-cut" hidden>In the cut</span>
       <div class="busy" hidden>
         <span class="spinner" aria-hidden="true"></span>
         <span class="busy-text"></span>
@@ -260,11 +313,19 @@
           <button class="btn icon ghost remove-shot"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
         </div>
       </div>
-      <textarea class="prompt" rows="3" maxlength="4000" placeholder="Describe this moment: the action, expression, setting, light and camera."></textarea>
-      <details class="full"><summary>Full prompt sent to Agnes</summary><p class="mono"></p></details>
+      <textarea class="prompt" rows="3" maxlength="4000" placeholder="Describe this moment: the action, expression, what is around them, light and lens."></textarea>
+      <div class="camera">
+        <label>Framing <select class="framing"></select></label>
+        <label>Camera <select class="movement"></select></label>
+        <label>Length <select class="length"></select></label>
+      </div>
+      <details class="full"><summary>Full prompts sent to Agnes</summary>
+        <p class="label">Still</p><p class="mono still-prompt"></p>
+        <p class="label">Video</p><p class="mono motion-prompt"></p>
+      </details>
       <div class="versions" hidden>
         <div class="strip stills-strip" aria-label="Still versions"></div>
-        <div class="strip videos-strip" aria-label="Video versions"></div>
+        <div class="strip videos-strip" aria-label="Takes"></div>
       </div>
       <div class="shot-actions">
         <button class="btn make-still"></button>

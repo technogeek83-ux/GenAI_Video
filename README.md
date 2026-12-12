@@ -17,12 +17,27 @@ AGNES_API_KEY=sk-...
 
 ## How it works
 
-1. **Story**: describe an idea, then *Write shots with AI*. The text model writes a shot list and designs one outfit that is repeated in every shot.
-2. **Reference photo** (optional): choose a clear photo of one person so every still keeps the same face.
-3. **Stills**: *Make still* for a shot, or *Make all stills*. Make as many versions as you like and pick one.
-4. **Animate**: *Animate still* turns the chosen still into a video. *Video from text* skips the still.
-5. **Library**: everything under `output\`, with preview and download.
-6. **Export movie** (needs ffmpeg): joins the latest video of every shot into one file.
+A project is organised the way a film crew works:
+
+| Level | What it holds |
+|---|---|
+| **Project** | The *bible*: character, wardrobe, look, still model, and up to 5 cast reference photos (face, outfit, look) |
+| **Video** | One cut you export, e.g. "Main cut 16:9" and "Reel 9:16": its own idea, shape and default shot length |
+| **Scene** | One place and time: a heading, the setting and light, an optional costume change, place photos |
+| **Shot** | One camera setup: the action, framing (wide, close-up…), camera move (push in, orbit…), length, stills and takes |
+
+Each prompt is built from those layers, each written once: character, action, scene setting, framing,
+camera move (videos only), look, then the wardrobe, worded so the outfit stays the same in every shot.
+
+1. **Bible**: describe who is in it, what they wear and the look; add cast photos if you have them.
+2. **Write with AI**: describe the video's idea. The text model breaks it into scenes and shots, with framing and camera moves. *Write shots* on a scene rewrites just that scene.
+3. **Stills**: *Make still* for a shot, *Make stills* for a scene, or *Make all stills*. Make as many versions as you like and pick one.
+4. **Animate**: *Animate still* turns the chosen still into a take. *Video from text* skips the still. Make several takes and choose *Use this take in the cut*.
+5. **Timeline**: the strip above the scenes shows every shot by length: green has a take, purple a still, amber is being made.
+6. **Export cut** (needs ffmpeg): joins the chosen take of every shot, in scene order, into `export\<video>-<time>.mp4`.
+7. **Library**: everything under `output\`, with preview and download.
+
+Older projects open as one video ("Main cut") with one scene; nothing is lost.
 
 Videos are made one at a time. When Agnes's free video queue is full the studio keeps retrying for up
 to an hour, and a video takes about 6 to 10 minutes once accepted. You can close the browser tab; jobs
@@ -56,7 +71,7 @@ in `agnes\config.py`; `python test\test_layout.py` fails if the layout drifts.
 | `studio\` | The web app: `app.py` workflows, `store.py` projects, `jobs.py` background jobs, `server.py` HTTP. Uses `agnes` only |
 | `web\` | Browser pages |
 
-The `.py` files in the project root are thin entry points. More in `docs\backend-plan.md`.
+The `.py` files in the project root are thin entry points. More in `docs\backend-plan.md` and `docs\studio-structure-plan.md`.
 
 ## Command-line scripts (still work)
 

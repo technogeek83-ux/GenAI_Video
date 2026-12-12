@@ -14,22 +14,50 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agnes import ConfigError, parse_shot_reply as parse_shots
+from agnes import ConfigError, parse_breakdown, parse_shot_reply as parse_shots
+from studio import app as studio_app
 from studio.app import Studio
 from studio.errors import Busy
 from studio.export import concat_line
 from studio.jobs import JobManager
 from studio.server import make_server
-from studio.store import Store, compose_prompt
+from studio.store import Store, camera_key, compose_prompt, FRAMING_WORDS, MOVEMENT_WORDS, shot_references
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
     "0000000d49444154789c6360f8cfc00000030101009f4d6bd10000000049454e44ae426082"
 )
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 3000
+BREAKDOWN = """OUTFIT: A knee-length red cotton dress with short sleeves
+SCENE: Grove | cherry trees at dusk, warm backlight
+Wide | slow push in | She walks
+Close-up | static | She turns
+SCENE: Bridge | a stone bridge at golden hour
+Medium | orbit | She smiles
+Dutch angle | whip | She laughs"""
+
+
+def shots_of(project):
+    return [shot for video in project["videos"] for scene in video["scenes"] for shot in scene["shots"]]
+
+
+def tree(project, change=None):
+    """The editable tree the browser would send, after change(videos) has edited it."""
+    videos = [{
+        "id": v["id"], "title": v["title"], "idea": v["idea"], "ratio": v["ratio"], "seconds": v["seconds"],
+        "scenes": [{
+            "id": c["id"], "heading": c["heading"], "setting": c["setting"], "outfit": c["outfit"], "references": c["references"],
+            "shots": [{"id": s["id"], "prompt": s["prompt"], "framing": s["framing"], "movement": s["movement"], "seconds": s["seconds"]}
+                      for s in c["shots"]],
+        } for c in v["scenes"]],
+    } for v in project["videos"]]
+    if change:
+        change(videos)
+    return videos
 
 
 class FakeAgnes(BaseHTTPRequestHandler):
@@ -56,8 +84,7 @@ class FakeAgnes(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.seen.append(("POST", self.path, body))
         if self.path == "/v1/chat/completions":
-            text = "OUTFIT: A knee-length red cotton dress with short sleeves\nShe walks\nShe turns\nShe smiles"
-            self.reply(200, {"choices": [{"message": {"content": text}}]})
+            self.reply(200, {"choices": [{"message": {"content": BREAKDOWN}}]})
         elif self.path == "/v1/images/generations":
             FakeAgnes.stills_made += 1  # every picture has its own link, like the real service
             self.reply(200, {"data": [{"url": f"{self.base()}/files/still.png?n={FakeAgnes.stills_made}"}]})
@@ -132,13 +159,22 @@ class StudioTest(unittest.TestCase):
         except ValueError:
             return response.status, payload, response
 
-    def new_project(self, title="Test film", shots=2):
+    def new_project(self, title="Test film", shots=2, **shot_fields):
+        """A project whose first scene holds `shots` shots, s1a, s2a, ..."""
         _, project, _ = self.call("POST", "/api/projects", {"title": title})
-        ids = [f"s{n}a" for n in range(1, shots + 1)]
-        _, project, _ = self.call("PUT", f"/api/projects/{project['id']}", {
-            "story": {"character": "A woman, 25", "outfit": "a red dress"},
-            "shots": [{"id": i, "prompt": f"Shot {i}"} for i in ids]})
+
+        def fill(videos):
+            videos[0]["scenes"][0]["shots"] = [{"id": f"s{n}a", "prompt": f"Shot s{n}a", **shot_fields} for n in range(1, shots + 1)]
+
+        code, project, _ = self.call("PUT", f"/api/projects/{project['id']}", {
+            "story": {"character": "A woman, 25", "outfit": "a red dress"}, "videos": tree(project, fill)})
+        self.assertEqual(code, 200, project)
         return project
+
+    def put_tree(self, project, change):
+        code, data, _ = self.call("PUT", f"/api/projects/{project['id']}", {"videos": tree(project, change)})
+        self.assertEqual(code, 200, data)
+        return data
 
     def wait_job(self, job):
         deadline = time.time() + 20
@@ -149,6 +185,9 @@ class StudioTest(unittest.TestCase):
                 return current
             time.sleep(0.03)
         self.fail("job did not finish")
+
+    def bodies(self, path):
+        return [body for method, p, body in FakeAgnes.seen if p == path]
 
     # ---- security -------------------------------------------------------------
 
@@ -179,7 +218,17 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(code, 201)
         self.assertTrue(data["path"].startswith("input/references/ref-"))
 
-    # ---- projects -------------------------------------------------------------
+    # ---- projects and the tree ------------------------------------------------
+
+    def test_a_new_project_has_one_video_with_one_scene(self):
+        _, project, _ = self.call("POST", "/api/projects", {"title": "Fresh", "ratio": "9:16"})
+        self.assertEqual(len(project["videos"]), 1)
+        video = project["videos"][0]
+        self.assertEqual((video["title"], video["ratio"], len(video["scenes"])), ("Main cut", "9:16", 1))
+        self.assertEqual(video["scenes"][0]["shots"], [])
+        status = self.call("GET", "/api/status")[1]
+        self.assertIn(["close-up", "Close-up"], status["framings"])
+        self.assertIn(["push-in", "Push in"], status["movements"])
 
     def test_validation_of_edits(self):
         project = self.new_project("Validation")
@@ -187,12 +236,34 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(self.call("PUT", url, {"settings": {"ratio": "5:4"}})[0], 400)
         self.assertEqual(self.call("PUT", url, {"settings": {"seconds": 99}})[0], 400)
         self.assertEqual(self.call("PUT", url, {"settings": {"image_model": "agnes-image-9"}})[0], 400)
-        self.assertEqual(self.call("PUT", url, {"shots": [{"id": "../x", "prompt": ""}]})[0], 400)
-        self.assertEqual(self.call("PUT", url, {"shots": [{"id": "s1", "prompt": ""}, {"id": "s1", "prompt": ""}]})[0], 400)
         self.assertEqual(self.call("PUT", url, {"references": [{"file": "../../secret.txt", "role": "face"}]})[0], 400)
         self.assertEqual(self.call("PUT", url, {"references": [{"file": "x", "role": "boss"}]})[0], 400)
         self.assertEqual(self.call("PUT", url, {"references": ["x"] * 6})[0], 400)
         self.assertEqual(self.call("GET", "/api/projects/nope")[0], 404)
+
+        def scene(**changes):
+            return lambda videos: videos[0]["scenes"][0].update(changes)
+
+        def shot(**changes):
+            return lambda videos: videos[0]["scenes"][0]["shots"][0].update(changes)
+
+        bad = [
+            lambda v: v.clear(),  # a project needs a video
+            lambda v: v[0].update(ratio="5:4"),
+            lambda v: v[0].update(seconds=3),
+            lambda v: v[0].update(id="x1"),
+            lambda v: v.append(dict(v[0])),  # the same video twice
+            scene(id="../c"),
+            lambda v: v[0]["scenes"].append({"id": "cnew", "shots": [{"id": "s1a"}]}),  # a shot in two scenes
+            shot(id="../x"), shot(framing="dutch"), shot(movement="whip"), shot(seconds=13), shot(seconds="5"),
+            scene(references=[{"file": "x", "role": "place"}]),
+        ]
+        for number, change in enumerate(bad):
+            self.assertEqual(self.call("PUT", url, {"videos": tree(project, change)})[0], 400, f"bad edit {number}")
+        ok = self.put_tree(project, shot(framing="close-up", movement="orbit", seconds=8))
+        self.assertEqual({k: shots_of(ok)[0][k] for k in ("framing", "movement", "seconds")},
+                         {"framing": "close-up", "movement": "orbit", "seconds": 8})
+        self.assertIsNone(shots_of(self.put_tree(ok, shot(seconds=None)))[0]["seconds"])
 
     def test_projects_get_unique_names_and_delete_goes_to_trash(self):
         a = self.call("POST", "/api/projects", {"title": "Same name"})[1]
@@ -205,67 +276,177 @@ class StudioTest(unittest.TestCase):
 
     def test_the_browser_cannot_overwrite_media(self):
         project = self.new_project("Media safe", shots=1)
-        sid = project["shots"][0]["id"]
-        self.wait_job(self.call("POST", f"/api/projects/{project['id']}/shots/{sid}/still")[1])
-        _, after, _ = self.call("PUT", f"/api/projects/{project['id']}", {
-            "shots": [{"id": sid, "prompt": "changed", "stills": [], "videos": [{"file": "x"}], "pending": {"video_id": "x"}}]})
-        self.assertEqual(after["shots"][0]["prompt"], "changed")
-        self.assertEqual(len(after["shots"][0]["stills"]), 1)
-        self.assertEqual(after["shots"][0]["videos"], [])
-        self.assertIsNone(after["shots"][0]["pending"])
+        pid, sid = project["id"], shots_of(project)[0]["id"]
+        self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/still")[1])
 
-    def test_full_prompt_puts_the_outfit_in_every_shot(self):
-        project = self.new_project("Prompts")
-        prompts = [s["full_prompt"] for s in project["shots"]]
-        self.assertTrue(all("A woman, 25." in p and "a red dress" in p for p in prompts))
-        self.assertIn("Shot s1a", prompts[0])
+        def sneaky(videos):
+            videos[0]["scenes"][0]["shots"][0].update(prompt="changed", stills=[], videos=[{"file": "x"}], take=3,
+                                                       pending={"video_id": "x"})
+
+        shot = shots_of(self.put_tree(project, sneaky))[0]
+        self.assertEqual(shot["prompt"], "changed")
+        self.assertEqual(len(shot["stills"]), 1)
+        self.assertEqual((shot["videos"], shot["take"], shot["pending"]), ([], None, None))
+
+    def test_shots_keep_their_media_when_moved_to_another_scene_or_video(self):
+        project = self.new_project("Mover", shots=2)
+        pid = project["id"]
+        for shot in shots_of(project):
+            self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{shot['id']}/still")[1])
+        made = self.call("GET", f"/api/projects/{pid}")[1]
+
+        def regroup(videos):
+            first, second = videos[0]["scenes"][0]["shots"]
+            videos[0]["scenes"][0]["shots"] = [first]
+            videos[0]["scenes"].append({"id": "cbridge", "heading": "Bridge", "shots": []})
+            videos.append({"id": "vreel", "title": "Reel", "ratio": "9:16", "scenes": [{"id": "creel", "shots": [second]}]})
+
+        after = self.put_tree(made, regroup)
+        self.assertEqual([v["title"] for v in after["videos"]], ["Main cut", "Reel"])
+        self.assertEqual(after["videos"][1]["ratio"], "9:16")
+        self.assertEqual(after["videos"][0]["scenes"][1]["heading"], "Bridge")
+        moved = after["videos"][1]["scenes"][0]["shots"][0]
+        self.assertEqual(moved["id"], "s2a")
+        self.assertEqual(moved["stills"], shots_of(made)[1]["stills"])
+        listed = next(p for p in self.call("GET", "/api/projects")[1]["projects"] if p["id"] == pid)
+        self.assertEqual((listed["videos"], listed["shots"]), (2, 2))
+
+    def test_an_old_flat_project_opens_as_one_video(self):
+        project = self.new_project("Old flat", shots=1)
+        path = self.root / "output" / project["id"] / "project.json"
+        old = {"title": "Old flat", "settings": {"ratio": "9:16", "seconds": 7, "image_model": "agnes-image-2.1-flash"},
+               "story": {"idea": "a walk", "character": "A man", "outfit": "", "style": "Film"},
+               "reference": "input/references/old.png",
+               "shots": [{"id": "sold1", "prompt": "He walks", "stills": [], "chosen": None, "videos": [{"file": "f.mp4"}], "pending": None}]}
+        path.write_text(json.dumps(old), encoding="utf-8")
+        opened = self.call("GET", f"/api/projects/{project['id']}")[1]
+        self.assertNotIn("shots", opened)
+        self.assertNotIn("reference", opened)
+        self.assertNotIn("idea", opened["story"])
+        self.assertEqual(opened["references"], [{"file": "input/references/old.png", "role": "face"}])
+        video = opened["videos"][0]
+        self.assertEqual((video["title"], video["idea"], video["ratio"], video["seconds"]), ("Main cut", "a walk", "9:16", 7))
+        shot = video["scenes"][0]["shots"][0]
+        self.assertEqual((shot["id"], shot["prompt"], shot["framing"], shot["take"]), ("sold1", "He walks", "", None))
+        self.assertEqual(shot["videos"], [{"file": "f.mp4"}])
+        again = self.call("GET", f"/api/projects/{project['id']}")[1]
+        self.assertEqual(again["videos"][0]["id"], video["id"])  # stable ids until the first save
+        self.assertEqual(again["videos"][0]["scenes"][0]["id"], video["scenes"][0]["id"])
+
+    def test_full_prompts_layer_the_bible_scene_and_camera(self):
+        project = self.new_project("Prompts", framing="close-up", movement="push-in")
+
+        def dress(videos):
+            videos[0]["scenes"][0].update(setting="a cherry grove at dusk", outfit="a white linen shirt")
+
+        shots = shots_of(self.put_tree(project, dress))
+        still, motion = shots[0]["full_prompt"], shots[0]["motion_prompt"]
+        self.assertTrue(still.startswith("A woman, 25. Shot s1a. Setting: a cherry grove at dusk. Close-up."), still)
+        self.assertIn("exactly the same design in every shot: a white linen shirt", still)
+        self.assertNotIn("red dress", still)  # the scene's costume replaces the project's wardrobe
+        self.assertNotIn("Camera:", still)  # a still can't move
+        self.assertIn("Close-up. Camera: slow push in toward the subject.", motion)
 
     # ---- jobs that call Agnes -------------------------------------------------
 
-    def test_write_shots(self):
+    def test_write_a_breakdown_of_scenes_and_shots(self):
         project = self.new_project("Writer")
-        code, job, _ = self.call("POST", f"/api/projects/{project['id']}/write",
-                                 {"idea": "a walk", "character": "A woman", "outfit": "", "count": 3})
+        pid, video = project["id"], project["videos"][0]
+        url = f"/api/projects/{pid}/write"
+        code, job, _ = self.call("POST", url, {"video": video["id"], "idea": "a walk", "scenes": 2, "shots": 2})
         self.assertEqual(code, 202)
         done = self.wait_job(job)
         self.assertEqual(done["state"], "done", done)
-        self.assertEqual(done["result"]["shots"], ["She walks", "She turns", "She smiles"])
-        self.assertIn("red cotton dress", done["result"]["outfit"])
-        self.assertEqual(self.call("POST", f"/api/projects/{project['id']}/write", {"idea": " ", "count": 3})[0], 400)
+        result = done["result"]
+        self.assertEqual((result["video"], result["scene"]), (video["id"], None))
+        self.assertIn("red cotton dress", result["outfit"])
+        self.assertEqual([(c["heading"], c["setting"]) for c in result["scenes"]],
+                         [("Grove", "cherry trees at dusk, warm backlight"), ("Bridge", "a stone bridge at golden hour")])
+        self.assertEqual(result["scenes"][0]["shots"], [
+            {"prompt": "She walks", "framing": "wide", "movement": "push-in"},
+            {"prompt": "She turns", "framing": "close-up", "movement": "static"}])
+        self.assertEqual(result["scenes"][1]["shots"][1],
+                         {"prompt": "Dutch angle. whip. She laughs", "framing": "", "movement": ""})  # nothing lost
+        request = self.bodies("/v1/chat/completions")[0]["messages"]
+        self.assertIn("exactly 2 scene(s) with exactly 2 shot(s) each", request[0]["content"])
+        self.assertIn("Character: A woman, 25", request[1]["content"])
 
-    def test_still_uses_the_reference_image(self):
+        scene = video["scenes"][0]
+        done = self.wait_job(self.call("POST", url, {"video": video["id"], "scene": scene["id"], "idea": "a walk", "shots": 1})[1])
+        self.assertEqual((done["result"]["scene"], len(done["result"]["scenes"]), len(done["result"]["scenes"][0]["shots"])),
+                         (scene["id"], 1, 1))
+        self.assertIn("Write only this scene: Scene 1", self.bodies("/v1/chat/completions")[1]["messages"][1]["content"])
+
+        for body in ({"video": video["id"], "idea": " "}, {"video": video["id"], "idea": "x", "scenes": 9},
+                     {"video": video["id"], "idea": "x", "shots": 0}, {"video": video["id"], "idea": "x", "scenes": True}):
+            self.assertEqual(self.call("POST", url, body)[0], 400, body)
+        self.assertEqual(self.call("POST", url, {"video": "vnope", "idea": "x"})[0], 404)
+        self.assertEqual(self.call("POST", url, {"video": video["id"], "scene": "cnope", "idea": "x"})[0], 404)
+
+    def test_still_uses_the_reference_image_and_the_video_shape(self):
         _, ref, _ = self.call("POST", "/api/references", raw=PNG, headers={"X-Filename": "face.png"})
         project = self.new_project("Reference", shots=1)
-        self.call("PUT", f"/api/projects/{project['id']}", {"references": [{"file": ref["path"], "role": "face"}],
-                                                            "settings": {"ratio": "9:16"}})
-        sid = project["shots"][0]["id"]
+        self.call("PUT", f"/api/projects/{project['id']}", {"references": [{"file": ref["path"], "role": "face"}]})
+        self.put_tree(project, lambda videos: videos[0].update(ratio="9:16"))
+        sid = shots_of(project)[0]["id"]
         done = self.wait_job(self.call("POST", f"/api/projects/{project['id']}/shots/{sid}/still")[1])
         self.assertEqual(done["state"], "done", done)
-        body = [b for m, p, b in FakeAgnes.seen if p == "/v1/images/generations"][0]
+        self.assertIn("Main cut · shot 1.1", done["label"])
+        body = self.bodies("/v1/images/generations")[0]
         self.assertTrue(body["extra_body"]["image"][0].startswith("data:image/png;base64,"))
         self.assertTrue(body["prompt"].startswith("Reference images: image 1 is the person's face"))
         self.assertEqual(body["ratio"], "9:16")
-        saved = self.call("GET", f"/api/projects/{project['id']}")[1]["shots"][0]
+        saved = shots_of(self.call("GET", f"/api/projects/{project['id']}")[1])[0]
         self.assertEqual(saved["chosen"], 0)
         self.assertEqual(self.call("GET", "/media/" + saved["stills"][0]["file"])[1], PNG)
 
+    def test_scene_place_photos_follow_the_cast_up_to_five(self):
+        refs = [self.call("POST", "/api/references", raw=PNG, headers={"X-Filename": f"p{n}.png"})[1]["path"] for n in range(6)]
+        project = self.new_project("Places", shots=1)
+        url = f"/api/projects/{project['id']}"
+        self.call("PUT", url, {"references": [{"file": refs[0], "role": "face"}, {"file": refs[1], "role": "outfit"},
+                                              {"file": refs[2], "role": "style"}]})
+        self.put_tree(project, lambda videos: videos[0]["scenes"][0].update(
+            references=[{"file": r, "role": "place"} for r in refs[3:6]]))
+        sid = shots_of(project)[0]["id"]
+        done = self.wait_job(self.call("POST", f"{url}/shots/{sid}/still")[1])
+        self.assertEqual(done["state"], "done", done)
+        body = self.bodies("/v1/images/generations")[0]
+        self.assertEqual(len(body["extra_body"]["image"]), 5)
+        self.assertIn("image 4 is the setting: use this place", body["prompt"])
+        self.assertNotIn("image 6", body["prompt"])
+        saved = self.call("GET", url)[1]
+        chosen, left_out = shot_references(saved, saved["videos"][0]["scenes"][0])
+        self.assertEqual(([r["file"] for r in chosen], left_out), (refs[:5], 1))
+
     def test_video_from_a_still_and_from_text(self):
         project = self.new_project("Videos", shots=1)
-        pid, sid = project["id"], project["shots"][0]["id"]
+        pid, sid = project["id"], shots_of(project)[0]["id"]
         self.assertEqual(self.call("POST", f"/api/projects/{pid}/shots/{sid}/video", {"mode": "keyframe"})[0], 400)  # no still yet
         self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/still")[1])
         done = self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/video", {"mode": "keyframe"})[1])
         self.assertEqual(done["state"], "done", done)
-        payload = [b for m, p, b in FakeAgnes.seen if p == "/v1/videos"][0]
+        payload = self.bodies("/v1/videos")[0]
         self.assertEqual((payload["mode"], payload["size"], payload["seconds"]), ("keyframe", "720P", "5"))
         self.assertIn("/files/still.png", payload["first_frame"])
         self.assertNotIn("aspect_ratio", payload)
         done = self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/video", {"mode": "text"})[1])
         self.assertEqual(done["state"], "done", done)
-        shot = self.call("GET", f"/api/projects/{pid}")[1]["shots"][0]
+        shot = shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]
         self.assertEqual([v["mode"] for v in shot["videos"]], ["keyframe", "text"])
         self.assertIsNone(shot["pending"])
         self.assertEqual(self.call("GET", "/media/" + shot["videos"][0]["file"])[1], MP4)
+
+    def test_a_video_uses_the_shot_length_and_camera_move(self):
+        project = self.new_project("Camera", shots=1, framing="wide", movement="orbit", seconds=8)
+        self.put_tree(project, lambda videos: videos[0].update(ratio="21:9", seconds=4))
+        pid, sid = project["id"], shots_of(project)[0]["id"]
+        done = self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/video", {"mode": "text"})[1])
+        self.assertEqual(done["state"], "done", done)
+        payload = self.bodies("/v1/videos")[0]
+        self.assertEqual((payload["seconds"], payload["aspect_ratio"]), ("8", "21:9"))
+        self.assertIn("Wide shot. Camera: slow orbit around the subject.", payload["prompt"])
+        self.assertEqual(shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]["videos"][0]["seconds"], 8)
 
     def test_several_references_reach_the_still_with_their_roles(self):
         refs = [self.call("POST", "/api/references", raw=PNG, headers={"X-Filename": f"r{n}.png"})[1]["path"] for n in range(2)]
@@ -274,68 +455,57 @@ class StudioTest(unittest.TestCase):
         saved = self.call("PUT", url, {"references": [{"file": refs[0], "role": "face"}, {"file": refs[1], "role": "outfit"}]})[1]
         self.assertEqual([r["role"] for r in saved["references"]], ["face", "outfit"])
         self.assertEqual(self.call("PUT", url, {"references": [{"file": refs[0], "role": "face"}] * 2})[0], 400)
-        sid = project["shots"][0]["id"]
+        sid = shots_of(project)[0]["id"]
         done = self.wait_job(self.call("POST", f"{url}/shots/{sid}/still")[1])
         self.assertEqual(done["state"], "done", done)
-        body = [b for m, p, b in FakeAgnes.seen if p == "/v1/images/generations"][0]
+        body = self.bodies("/v1/images/generations")[0]
         self.assertEqual(len(body["extra_body"]["image"]), 2)
         self.assertIn("image 2 is the outfit: wear exactly this design", body["prompt"])
-
-    def test_an_old_project_with_one_reference_still_opens(self):
-        project = self.new_project("Old", shots=1)
-        path = self.root / "output" / project["id"] / "project.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data.pop("references", None)
-        data["reference"] = "input/references/old.png"
-        path.write_text(json.dumps(data), encoding="utf-8")
-        opened = self.call("GET", f"/api/projects/{project['id']}")[1]
-        self.assertEqual(opened["references"], [{"file": "input/references/old.png", "role": "face"}])
-        self.assertNotIn("reference", opened)
 
     def test_video_from_references_uses_generated_stills_only(self):
         uploaded = self.call("POST", "/api/references", raw=PNG, headers={"X-Filename": "mine.png"})[1]["path"]
         project = self.new_project("Video refs", shots=2)
-        pid, a, b = project["id"], project["shots"][0]["id"], project["shots"][1]["id"]
+        pid, a, b = project["id"], shots_of(project)[0]["id"], shots_of(project)[1]["id"]
         self.assertEqual(self.call("POST", f"/api/projects/{pid}/shots/{a}/video", {"mode": "reference"})[0], 400)  # nothing to show Agnes
         for sid in (a, b):
             self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/still")[1])
         made = self.call("GET", f"/api/projects/{pid}")[1]
-        outfit_still = made["shots"][1]["stills"][0]["file"]
+        outfit_still = shots_of(made)[1]["stills"][0]["file"]
         self.call("PUT", f"/api/projects/{pid}", {"references": [
             {"file": uploaded, "role": "face"}, {"file": outfit_still, "role": "outfit"}]})
         done = self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{a}/video", {"mode": "reference"})[1])
         self.assertEqual(done["state"], "done", done)
-        payload = [x for m, p, x in FakeAgnes.seen if p == "/v1/videos"][0]
+        payload = self.bodies("/v1/videos")[0]
         self.assertEqual(payload["mode"], "reference")
-        self.assertEqual(payload["images"], [made["shots"][0]["stills"][0]["url"], made["shots"][1]["stills"][0]["url"]])
+        self.assertEqual(payload["images"], [shots_of(made)[0]["stills"][0]["url"], shots_of(made)[1]["stills"][0]["url"]])
         self.assertNotIn("first_frame", payload)
         self.assertIn("<Picture 2> is the outfit", payload["prompt"])
         self.assertIn("<Picture 1> is this shot's own picture", payload["prompt"])
-        self.assertEqual(self.call("GET", f"/api/projects/{pid}")[1]["shots"][0]["videos"][0]["mode"], "reference")
+        self.assertEqual(shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]["videos"][0]["mode"], "reference")
 
     def test_pending_videos_resume_after_a_restart(self):
         project = self.new_project("Resume", shots=1)
-        pid, sid = project["id"], project["shots"][0]["id"]
+        pid, sid = project["id"], shots_of(project)[0]["id"]
 
         def set_pending(p):
-            p["shots"][0]["pending"] = {"video_id": "vid_1", "mode": "text", "seconds": 5, "since": 1}
+            shots_of(p)[0]["pending"] = {"video_id": "vid_1", "mode": "text", "seconds": 5, "since": 1}
 
         self.store.mutate(pid, set_pending)
         self.assertEqual(self.call("POST", f"/api/projects/{pid}/shots/{sid}/video", {"mode": "text"})[0], 400)  # already waiting
         FakeAgnes.polls_left = 0
         self.assertGreaterEqual(self.studio.resume_pending(), 1)
         deadline = time.time() + 20
-        while time.time() < deadline and self.store.get(pid)["shots"][0]["pending"]:
+        while time.time() < deadline and shots_of(self.store.get(pid))[0]["pending"]:
             time.sleep(0.05)
-        shot = self.store.get(pid)["shots"][0]
+        shot = shots_of(self.store.get(pid))[0]
         self.assertIsNone(shot["pending"])
         self.assertEqual(len(shot["videos"]), 1)
 
     def test_range_requests_for_video_seeking(self):
         project = self.new_project("Range", shots=1)
-        pid, sid = project["id"], project["shots"][0]["id"]
+        pid, sid = project["id"], shots_of(project)[0]["id"]
         self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/video", {"mode": "text"})[1])
-        media = "/media/" + self.call("GET", f"/api/projects/{pid}")[1]["shots"][0]["videos"][0]["file"]
+        media = "/media/" + shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]["videos"][0]["file"]
         code, body, response = self.call("GET", media, headers={"Range": "bytes=4-7"})
         self.assertEqual((code, body), (206, b"ftyp"))
         self.assertEqual(response.getheader("Content-Range"), f"bytes 4-7/{len(MP4)}")
@@ -343,17 +513,53 @@ class StudioTest(unittest.TestCase):
 
     def test_choose_and_remove_stills(self):
         project = self.new_project("Stills", shots=1)
-        pid, sid = project["id"], project["shots"][0]["id"]
+        pid, sid = project["id"], shots_of(project)[0]["id"]
         for _ in range(3):
             self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/still")[1])
             time.sleep(1.1)  # file names carry the time to the second
-        shot = self.call("GET", f"/api/projects/{pid}")[1]["shots"][0]
+        shot = shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]
         self.assertEqual((len(shot["stills"]), shot["chosen"]), (3, 2))
         self.assertEqual(self.call("POST", f"/api/projects/{pid}/shots/{sid}/choose", {"index": 7})[0], 400)
         self.call("POST", f"/api/projects/{pid}/shots/{sid}/choose", {"index": 0})
-        shot = self.call("POST", f"/api/projects/{pid}/shots/{sid}/remove", {"kind": "still", "index": 0})[1]["shots"][0]
+        shot = shots_of(self.call("POST", f"/api/projects/{pid}/shots/{sid}/remove", {"kind": "still", "index": 0})[1])[0]
         self.assertEqual((len(shot["stills"]), shot["chosen"]), (2, 1))
         self.assertTrue(any(i["path"] == shot["stills"][0]["file"] for i in self.call("GET", "/api/library")[1]["items"]))
+
+    def test_takes_choose_what_goes_into_the_cut(self):
+        project = self.new_project("Cut", shots=2)
+        pid = project["id"]
+        a, b = (s["id"] for s in shots_of(project))
+        for sid in (a, a, b):
+            self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/video", {"mode": "text"})[1])
+            time.sleep(1.1)  # file names carry the time to the second
+        url = f"/api/projects/{pid}/shots/{a}"
+        self.assertEqual(self.call("POST", f"{url}/choose", {"kind": "video", "index": 2})[0], 400)
+        self.assertEqual(self.call("POST", f"{url}/choose", {"kind": "audio", "index": 0})[0], 400)
+        shot = shots_of(self.call("POST", f"{url}/choose", {"kind": "video", "index": 0})[1])[0]
+        self.assertEqual(shot["take"], 0)
+        first_take, second_take = (v["file"] for v in shot["videos"])
+        b_take = shots_of(self.call("GET", f"/api/projects/{pid}")[1])[1]["videos"][0]["file"]
+
+        joined = {}
+
+        def fake_join(job, clips, folder, stem):
+            joined.update(clips=[self.store.rel(c) for c in clips], stem=stem)
+            target = folder / f"{stem}-x.mp4"
+            folder.mkdir(exist_ok=True)
+            target.write_bytes(MP4)
+            return target
+
+        vid = project["videos"][0]["id"]
+        with mock.patch.object(studio_app.export, "join_clips", fake_join), \
+                mock.patch.object(studio_app.export, "check_available", lambda: None):
+            done = self.wait_job(self.call("POST", f"/api/projects/{pid}/videos/{vid}/export")[1])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(joined, {"clips": [first_take, b_take], "stem": "main-cut"})
+        self.assertTrue(done["result"]["file"].endswith("export/main-cut-x.mp4"))
+
+        shot = shots_of(self.call("POST", f"{url}/remove", {"kind": "video", "index": 0})[1])[0]
+        self.assertEqual((shot["take"], [v["file"] for v in shot["videos"]]), (None, [second_take]))  # back to "the newest"
+        self.assertEqual(self.call("POST", f"/api/projects/{pid}/videos/vnope/export")[0], 404)
 
     # ---- units ----------------------------------------------------------------
 
@@ -395,11 +601,37 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(shots, ["First", "Second", "Third"])
         self.assertEqual(parse_shots("", 3), ("", []))
 
+    def test_parse_breakdown_handles_messy_replies(self):
+        reply = ("Here is your film:\n**OUTFIT:** a blue coat.\n## Scene 1: Harbour | foggy dawn\n"
+                 "1. **Shot 1:** Wide | Static | She waits\n- Close-up | She breathes\n```\n"
+                 "**SCENE 2 - Market**\nShot 2. She walks | slowly | past stalls\n")
+        outfit, scenes = parse_breakdown(reply)
+        self.assertEqual(outfit, "a blue coat")
+        self.assertEqual([(c["heading"], c["setting"]) for c in scenes], [("Harbour", "foggy dawn"), ("Market", "")])
+        self.assertEqual(scenes[0]["shots"][0], {"framing": "Wide", "movement": "Static", "prompt": "She waits"})
+        self.assertEqual(scenes[0]["shots"][1], {"framing": "Close-up", "movement": "", "prompt": "She breathes"})
+        self.assertEqual(len(scenes[0]["shots"]), 2)  # the lead-in line is not a shot
+        self.assertEqual(scenes[1]["shots"][0]["prompt"], "past stalls")
+        outfit, scenes = parse_breakdown("She walks\nShe turns")  # no scenes at all
+        self.assertEqual([s["prompt"] for s in scenes[0]["shots"]], ["She walks", "She turns"])
+        self.assertEqual(parse_breakdown(""), ("", []))
+
+    def test_camera_words_map_to_the_studio_vocabulary(self):
+        cases = [("Extreme close-up", FRAMING_WORDS, "extreme-close"), ("MCU", FRAMING_WORDS, "medium-close"),
+                 ("establishing shot", FRAMING_WORDS, "wide"), ("over the shoulder", FRAMING_WORDS, "over-shoulder"),
+                 ("Dutch angle", FRAMING_WORDS, ""), ("Slow push-in", MOVEMENT_WORDS, "push-in"),
+                 ("pan left across the room", MOVEMENT_WORDS, "pan-left"), ("follows her", MOVEMENT_WORDS, "tracking"),
+                 ("whip", MOVEMENT_WORDS, ""), ("", MOVEMENT_WORDS, "")]
+        for words, table, key in cases:
+            self.assertEqual(camera_key(words, table), key, words)
+
     def test_compose_prompt(self):
         project = {"story": {"character": "A man.", "style": "Film", "outfit": "grey suit."}}
-        self.assertEqual(compose_prompt(project, {"prompt": "He runs"}),
+        scene = {"setting": "", "outfit": ""}
+        self.assertEqual(compose_prompt(project, scene, {"prompt": "He runs", "framing": "", "movement": "orbit"}),
                          "A man. He runs. Film. Outfit, exactly the same design in every shot: grey suit.")
-        self.assertEqual(compose_prompt({"story": {"character": "", "style": "", "outfit": ""}}, {"prompt": ""}), "")
+        empty = {"story": {"character": "", "style": "", "outfit": ""}}
+        self.assertEqual(compose_prompt(empty, scene, {"prompt": "", "framing": "", "movement": ""}, motion=True), "")
 
     def test_concat_line_escapes_quotes(self):
         self.assertEqual(concat_line(Path("C:/a b/it's.mp4")), "file 'C:/a b/it'\\''s.mp4'")

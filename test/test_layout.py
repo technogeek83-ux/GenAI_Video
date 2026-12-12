@@ -25,6 +25,7 @@ ALLOWED = {  # everything that may sit at the top of the project, and why
     "docs", "test", "input", "output",  # the rest
 }
 IGNORED = {"__pycache__", ".git", ".gitignore", ".claude", ".venv"}
+KEEP = ".gitkeep"  # an empty file that keeps an empty folder in git
 
 
 class LayoutTest(unittest.TestCase):
@@ -36,6 +37,8 @@ class LayoutTest(unittest.TestCase):
     def test_input_holds_only_launchers_and_the_known_folders(self):
         known = {"prompts", "briefs", "references", "_archive"}
         for item in agnes.INPUT.iterdir():
+            if item.name == KEEP:
+                continue
             if item.is_dir():
                 self.assertIn(item.name, known, f"input/{item.name} is not a known folder")
             else:
@@ -43,10 +46,14 @@ class LayoutTest(unittest.TestCase):
 
     def test_output_holds_only_folders(self):
         for item in agnes.OUTPUT.iterdir():
+            if item.name == KEEP:
+                continue
             self.assertTrue(item.is_dir(), f"output/{item.name}: results belong in a project or output/batch folder")
 
     def test_prompt_files_are_text(self):
         for item in agnes.PROMPTS.iterdir():
+            if item.name == KEEP:
+                continue
             self.assertEqual(item.suffix, ".txt", f"input/prompts/{item.name}")
 
     def test_every_top_level_folder_is_in_the_readme(self):

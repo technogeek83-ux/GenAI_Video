@@ -4,28 +4,42 @@ import os
 import shutil
 
 from agnes.client import MAX_VIDEO_IMAGES
-from agnes import HOST, Agnes, AgnesError, ConfigError, VideoFailed, data_uri, load_api_key, parse_shot_reply
+from agnes import HOST, Agnes, AgnesError, ConfigError, VideoFailed, data_uri, load_api_key, parse_breakdown
 
 from . import export
 from .errors import Cancelled, Invalid, JobError, NotFound
 from .jobs import JobManager
-from .store import compose_prompt, now, reference_note, reference_phrases
+from .store import (FRAMING_WORDS, FRAMINGS, MOVEMENT_WORDS, MOVEMENTS, camera_key, chosen_take, compose_prompt,
+                    iter_shots, locate, now, reference_note, reference_phrases, shot_number, shot_references,
+                    shot_seconds, video_of)
 
 QUEUE_WAIT_MINUTES = 60
 QUEUE_RETRY_SECONDS = 5  # how often to ask again while the free video queue is full
+MAX_WRITE_SCENES, MAX_WRITE_SHOTS = 8, 8  # per request: scenes, and shots per scene
 
-WRITE_INSTRUCTIONS = """You are a film director and cinematographer writing a shot list.
-Turn the idea into exactly {count} shots, in story order.
+FRAMING_NAMES = ", ".join(label.lower() for key, (label, _) in FRAMINGS.items() if key)
+MOVEMENT_NAMES = ", ".join(label.lower() for key, (label, _) in MOVEMENTS.items() if key)
+
+WRITE_INSTRUCTIONS = f"""You are a film director and cinematographer breaking a short film into scenes and shots.
+
+Write exactly {{scenes}} scene(s) with exactly {{shots}} shot(s) each, in story order.
+
+Format, one item per line, nothing else (no numbering, headings, blank lines or commentary):
+OUTFIT: one exact clothing design: garment, colour, fabric, neckline, sleeves, waist, length and details
+SCENE: short heading | the setting: place, time of day, weather and quality of light
+framing | camera movement | the moment
+(more shot lines, then the next SCENE line)
 
 Rules:
-- The first line must start with "OUTFIT:" followed by one exact clothing design: garment,
-  colour, fabric, neckline, sleeves, waist, length and details. If the user gives an outfit,
-  repeat it unchanged. The same outfit is worn in every shot.
-- Then write exactly {count} lines, one per shot. No numbering, headings, blank lines or commentary.
-- Each line is one paragraph describing a single still frame of that moment: the action and
-  pose, expression, setting, light, camera framing and lens.
+- If the user gives an outfit, repeat it unchanged. The same outfit is worn in every shot.
+- framing is one of: {FRAMING_NAMES}.
+- camera movement is one of: {MOVEMENT_NAMES}.
+- "the moment" is one paragraph describing a single frame: action and pose, expression,
+  what is around them, light and lens. It must also read well as the start of a short video clip.
 - Do NOT describe who the character is or what they wear. The app adds that to every shot.
-- The shots should flow as a sequence, with natural variety of framing."""
+- Do NOT repeat the setting in every shot; the scene line carries it.
+- Vary the framing like an editor would: open a scene wide, then move closer for emotion,
+  and cut to details. Keep the movement motivated and gentle; AI video favours slow moves."""
 
 
 class Studio:
@@ -56,22 +70,26 @@ class Studio:
             options.update(sleep=job.sleep, notify=job.say)
         return Agnes(key, self.host, **options)
 
-    def shot_of(self, project, sid):
-        for shot in project["shots"]:
-            if shot["id"] == sid:
-                return shot
-        return None
-
     def require_shot(self, pid, sid):
+        """(project, video, scene, shot), or NotFound."""
         project = self.store.get(pid)
-        if not self.shot_of(project, sid):
+        video, scene, shot = locate(project, sid)
+        if not shot:
             raise NotFound("shot not found")
-        return project
+        return project, video, scene, shot
+
+    def require_video(self, pid, vid):
+        project = self.store.get(pid)
+        video = video_of(project, vid)
+        if not video:
+            raise NotFound("video not found")
+        return project, video
 
     def view(self, project):
-        """The project as the browser sees it, with each shot's full prompt added."""
-        for shot in project["shots"]:
-            shot["full_prompt"] = compose_prompt(project, shot)
+        """The project as the browser sees it, with each shot's full prompts added."""
+        for _, scene, shot in iter_shots(project):
+            shot["full_prompt"] = compose_prompt(project, scene, shot)
+            shot["motion_prompt"] = compose_prompt(project, scene, shot, motion=True)
         return project
 
     def status(self):
@@ -81,7 +99,9 @@ class Studio:
         except ConfigError:
             has_key = False
         return {"has_key": has_key, "ffmpeg": bool(shutil.which("ffmpeg")), "host": self.host,
-                "output": str(self.store.output), "queue_wait_minutes": QUEUE_WAIT_MINUTES}
+                "output": str(self.store.output), "queue_wait_minutes": QUEUE_WAIT_MINUTES,
+                "framings": [[key, label] for key, (label, _) in FRAMINGS.items()],
+                "movements": [[key, label] for key, (label, _) in MOVEMENTS.items()]}
 
     def test_connection(self):
         try:
@@ -92,32 +112,34 @@ class Studio:
 
     # ---- quick edits ----------------------------------------------------------
 
-    def choose_still(self, pid, sid, index):
+    def choose(self, pid, sid, kind, index):
+        """Pick the still a shot is animated from, or the take that goes into the cut."""
         def change(project):
-            shot = self.shot_of(project, sid)
+            shot = locate(project, sid)[2]
             if not shot:
                 raise NotFound("shot not found")
-            if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(shot["stills"]):
-                raise Invalid("no such still")
-            shot["chosen"] = index
+            key, field = {"still": ("stills", "chosen"), "video": ("videos", "take")}.get(kind, (None, None))
+            if not key or not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(shot[key]):
+                raise Invalid("no such version")
+            shot[field] = index
 
         return self.view(self.store.mutate(pid, change))
 
     def remove_media(self, pid, sid, kind, index):
         """Take a still or a video off a shot. The file stays in the library."""
         def change(project):
-            shot = self.shot_of(project, sid)
+            shot = locate(project, sid)[2]
             if not shot:
                 raise NotFound("shot not found")
-            key = {"still": "stills", "video": "videos"}.get(kind)
+            key, field = {"still": ("stills", "chosen"), "video": ("videos", "take")}.get(kind, (None, None))
             if not key or not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(shot[key]):
                 raise Invalid("nothing to remove")
             del shot[key][index]
-            if key == "stills":
-                if shot["chosen"] == index:
-                    shot["chosen"] = len(shot["stills"]) - 1 if shot["stills"] else None
-                elif shot["chosen"] is not None and shot["chosen"] > index:
-                    shot["chosen"] -= 1
+            picked = shot[field]
+            if picked == index:  # a still is always chosen; a take falls back to "the newest"
+                shot[field] = (len(shot[key]) - 1 if shot[key] else None) if key == "stills" else None
+            elif picked is not None and picked > index:
+                shot[field] = picked - 1
 
         return self.view(self.store.mutate(pid, change))
 
@@ -129,57 +151,90 @@ class Studio:
 
     # ---- jobs -----------------------------------------------------------------
 
-    def start_write(self, pid, idea, character, outfit, count):
-        self.store.get(pid)
+    def start_write(self, pid, vid, cid, idea, scenes, shots):
+        """Write a breakdown for a video (scenes and shots) or, with cid, the shots of one scene.
+
+        The result goes back to the browser, which applies it: the browser owns the tree's
+        text and order, so a job must not add shots behind its back.
+        """
+        project, video = self.require_video(pid, vid)
+        scene = next((c for c in video["scenes"] if c["id"] == cid), None) if cid else None
+        if cid and not scene:
+            raise NotFound("scene not found")
         if not isinstance(idea, str) or not idea.strip():
-            raise Invalid("Describe your idea first")
-        if not isinstance(count, int) or not 1 <= count <= 12:
-            raise Invalid("choose 1 to 12 shots")
-        character = character if isinstance(character, str) else ""
-        outfit = outfit if isinstance(outfit, str) else ""
-        request = (f"Idea: {idea.strip()[:4000]}\nCharacter: {character.strip()[:1500] or 'not specified'}\n"
-                   f"Outfit: {outfit.strip()[:1500] or 'choose one'}\nNumber of shots: {count}")
+            raise Invalid("Describe the idea for this video first")
+        for value, limit, what in ((scenes, MAX_WRITE_SCENES, "scenes"), (shots, MAX_WRITE_SHOTS, "shots per scene")):
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= limit:
+                raise Invalid(f"choose 1 to {limit} {what}")
+        story = project["story"]
+        lines = [f"Idea: {idea.strip()[:4000]}",
+                 f"Character: {story['character'][:1500] or 'not specified'}",
+                 f"Outfit: {(scene and scene['outfit'] or story['outfit'])[:1500] or 'choose one'}",
+                 f"Look: {story['style'][:500] or 'cinematic'}"]
+        if scene:
+            scenes = 1
+            lines.append(f"Write only this scene: {scene['heading'] or 'untitled'}"
+                         + (f" | {scene['setting']}" if scene["setting"] else ""))
+        lines.append(f"Scenes: {scenes}. Shots per scene: {shots}.")
+        request = "\n".join(lines)
+        label = f"{video['title']} · " + (f"write scene {video['scenes'].index(scene) + 1}" if scene else "write scenes")
 
         def run(job):
-            job.say("The text model is writing your shots")
-            reply = self.client(job).chat(WRITE_INSTRUCTIONS.format(count=count), request)
-            written_outfit, shots = parse_shot_reply(reply, count)
-            if not shots:
+            job.say("The text model is breaking the idea into scenes and shots")
+            reply = self.client(job).chat(WRITE_INSTRUCTIONS.format(scenes=scenes, shots=shots), request)
+            outfit, written = parse_breakdown(reply)
+            if not written:
                 raise JobError("The text model did not return any shots. Please try again.")
-            return {"outfit": written_outfit, "shots": shots}
+            result = []
+            for part in written[:scenes]:
+                result.append({"heading": part["heading"][:200], "setting": part["setting"][:1500],
+                               "shots": [self._shot_from_writer(s) for s in part["shots"][:shots]]})
+            return {"video": vid, "scene": cid, "outfit": outfit[:1500], "scenes": result}
 
-        return self.jobs.submit("write", "light", pid, None, "Write shots", self._reporting(run))
+        return self.jobs.submit("write", "light", pid, cid or vid, label, self._reporting(run))
+
+    @staticmethod
+    def _shot_from_writer(shot):
+        """Map the writer's camera words to the studio's; words that match nothing stay in the prompt."""
+        framing = camera_key(shot["framing"], FRAMING_WORDS)
+        movement = camera_key(shot["movement"], MOVEMENT_WORDS)
+        prompt = shot["prompt"]
+        leftovers = [words for words, key in ((shot["framing"], framing), (shot["movement"], movement)) if words and not key]
+        if leftovers:
+            prompt = ". ".join(leftovers + [prompt])
+        return {"prompt": prompt[:4000], "framing": framing, "movement": movement}
 
     def start_still(self, pid, sid):
-        project = self.require_shot(pid, sid)
-        number = project["shots"].index(self.shot_of(project, sid)) + 1
+        project, video, _, _ = self.require_shot(pid, sid)
+        label = f"{video['title']} · shot {shot_number(video, sid)} · still"
 
         def run(job):
             project = self.store.get(pid)
-            shot = self.shot_of(project, sid)
+            video, scene, shot = locate(project, sid)
             if not shot:
                 raise JobError("That shot was removed.")
-            prompt = compose_prompt(project, shot)
             if not shot["prompt"].strip():
                 raise JobError("Write a prompt for this shot first.")
+            refs, left_out = shot_references(project, scene)
             references = []
-            for ref in project["references"]:
+            for ref in refs:
                 try:
                     references.append(data_uri(self.store.resolve_media(ref["file"])))
                 except Invalid:
                     raise JobError("A reference photo is missing. Remove it or choose another one.") from None
-            prompt = reference_note(project["references"], lambda n: f"image {n}") + prompt
+            if left_out:
+                job.say(f"Agnes takes {len(refs)} reference photos; {left_out} of this scene's were left out.")
+            prompt = reference_note(refs, lambda n: f"image {n}") + compose_prompt(project, scene, shot)
             agnes = self.client(job)
-            settings = project["settings"]
             job.say("Generating the still")
-            url = agnes.image(prompt, model=settings["image_model"], ratio=settings["ratio"], references=references)
+            url = agnes.image(prompt, model=project["settings"]["image_model"], ratio=video["ratio"], references=references)
             job.check()
             job.say("Saving the image")
             path = agnes.download(url, "image", self.store.folder(pid) / "images", sid)
             rel = self.store.rel(path)
 
             def add(project):
-                target = self.shot_of(project, sid)
+                target = locate(project, sid)[2]
                 if target:
                     target["stills"].append({"file": rel, "url": url, "at": now()})
                     target["chosen"] = len(target["stills"]) - 1
@@ -187,12 +242,10 @@ class Studio:
             self.store.mutate(pid, add)
             return {"file": rel}
 
-        return self.jobs.submit("still", "light", pid, sid, f"Shot {number} · still", self._reporting(run))
+        return self.jobs.submit("still", "light", pid, sid, label, self._reporting(run))
 
     def start_video(self, pid, sid, mode):
-        project = self.require_shot(pid, sid)
-        shot = self.shot_of(project, sid)
-        number = project["shots"].index(shot) + 1
+        project, video, scene, shot = self.require_shot(pid, sid)
         if mode not in ("text", "keyframe", "reference", "resume"):
             raise Invalid("unknown video mode")
         if mode == "resume" and not shot["pending"]:
@@ -203,10 +256,10 @@ class Studio:
             raise Invalid("Write a prompt for this shot first.")
         if mode == "keyframe" and not self._chosen_still_url(shot):
             raise Invalid("Make a still first, then animate it.")
-        if mode == "reference" and not self.reference_images(project, shot)[0]:
+        if mode == "reference" and not self.reference_images(project, scene, shot)[0]:
             raise Invalid("Make a still for this shot first, or add a generated still as a reference photo.")
-        return self.jobs.submit("video", "video", pid, sid, f"Shot {number} · video",
-                                self._reporting(self._video_job(pid, sid, mode)))
+        label = f"{video['title']} · shot {shot_number(video, sid)} · video"
+        return self.jobs.submit("video", "video", pid, sid, label, self._reporting(self._video_job(pid, sid, mode)))
 
     @staticmethod
     def _reporting(run):
@@ -218,19 +271,19 @@ class Studio:
                 raise JobError(str(error)) from None
         return wrapped
 
-    def reference_images(self, project, shot):
+    def reference_images(self, project, scene, shot):
         """The pictures a "from references" video is made from: (urls, references used, skipped).
 
         Agnes must be able to open each picture, so only stills it generated can be used: this
-        shot's chosen still first (it is not in `used`), then the project's reference photos that
-        are generated stills.
+        shot's chosen still first (it is not in `used`), then the cast's and the scene's
+        reference photos that are generated stills.
         """
-        known = {still["file"]: still["url"] for s in project["shots"] for still in s["stills"] if still.get("url")}
+        known = {still["file"]: still["url"] for _, _, s in iter_shots(project) for still in s["stills"] if still.get("url")}
         urls, used, skipped = [], [], 0
         chosen = self._chosen_still_url(shot)
         if chosen:
             urls.append(chosen)
-        for ref in project["references"]:
+        for ref in shot_references(project, scene)[0]:
             url = known.get(ref["file"])
             if not url:
                 skipped += 1
@@ -247,7 +300,7 @@ class Studio:
 
     def _set_pending(self, pid, sid, pending):
         def change(project):
-            shot = self.shot_of(project, sid)
+            shot = locate(project, sid)[2]
             if shot:
                 shot["pending"] = pending
 
@@ -256,7 +309,7 @@ class Studio:
     def _video_job(self, pid, sid, mode):
         def run(job):
             project = self.store.get(pid)
-            shot = self.shot_of(project, sid)
+            video, scene, shot = locate(project, sid)
             if not shot:
                 raise JobError("That shot was removed.")
             agnes = self.client(job)
@@ -266,11 +319,11 @@ class Studio:
                     raise JobError("Nothing is waiting on Agnes for this shot.")
                 video_id, kind, seconds = pending["video_id"], pending["mode"], pending["seconds"]
             else:
-                settings = project["settings"]
+                seconds = shot_seconds(video, shot)
                 first_frame = self._chosen_still_url(shot) if mode == "keyframe" else None
-                prompt, images = compose_prompt(project, shot), ()
+                prompt, images = compose_prompt(project, scene, shot, motion=True), ()
                 if mode == "reference":
-                    images, used, skipped = self.reference_images(project, shot)
+                    images, used, skipped = self.reference_images(project, scene, shot)
                     if not images:
                         raise JobError("There is no generated still to use as a reference.")
                     own = len(images) - len(used)  # 1 if this shot has its own still, else 0
@@ -280,10 +333,10 @@ class Studio:
                     if skipped:
                         job.say(f"{skipped} reference photo(s) were not made by Agnes, so it can't see them. Using {len(images)}.")
                 job.say("Asking Agnes's free video queue for a place")
-                video_id = agnes.start_video(prompt, seconds=settings["seconds"], ratio=settings["ratio"],
+                video_id = agnes.start_video(prompt, seconds=seconds, ratio=video["ratio"],
                                              first_frame=first_frame, images=images,
                                              wait_minutes=QUEUE_WAIT_MINUTES)
-                kind, seconds = mode, settings["seconds"]
+                kind = mode
                 self._set_pending(pid, sid, {"video_id": video_id, "mode": kind, "seconds": seconds, "since": now()})
 
             def on_status(status, progress, elapsed):  # the browser counts the time itself
@@ -309,7 +362,7 @@ class Studio:
             rel = self.store.rel(path)
 
             def add(project):
-                target = self.shot_of(project, sid)
+                target = locate(project, sid)[2]
                 if target:
                     target["videos"].append({"file": rel, "at": now(), "mode": kind, "seconds": seconds})
                     target["pending"] = None
@@ -324,7 +377,7 @@ class Studio:
         resumed = 0
         for summary in self.store.list_projects():
             project = self.store.get(summary["id"])
-            for shot in project["shots"]:
+            for _, _, shot in iter_shots(project):
                 if shot["pending"]:
                     try:
                         self.start_video(summary["id"], shot["id"], "resume")
@@ -333,14 +386,17 @@ class Studio:
                         pass
         return resumed
 
-    def start_export(self, pid):
-        project = self.store.get(pid)
-        clips = [self.store.resolve_media(shot["videos"][-1]["file"]) for shot in project["shots"] if shot["videos"]]
+    def start_export(self, pid, vid):
+        """Join the chosen take of every shot of a video, in scene order, into one movie."""
+        project, video = self.require_video(pid, vid)
+        takes = [chosen_take(shot) for scene in video["scenes"] for shot in scene["shots"]]
+        clips = [self.store.resolve_media(take["file"]) for take in takes if take]
         if not clips:
-            raise Invalid("Make at least one video first.")
+            raise Invalid("Make at least one video for this cut first.")
         export.check_available()
+        stem = self.store.slugify(video["title"])
 
         def run(job):
-            return {"file": self.store.rel(export.join_clips(job, clips, self.store.folder(pid) / "export"))}
+            return {"file": self.store.rel(export.join_clips(job, clips, self.store.folder(pid) / "export", stem))}
 
-        return self.jobs.submit("export", "light", pid, None, "Export movie", run)
+        return self.jobs.submit("export", "light", pid, vid, f"{video['title']} · export", run)

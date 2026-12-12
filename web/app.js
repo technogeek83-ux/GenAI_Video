@@ -60,6 +60,8 @@
   }
   const fmtSize = (bytes) => (bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
   const fmtClock = (seconds) => `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s`;
+  const fmtRuntime = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   // A running job's clock is counted here, every second, from the time the server says it started.
   const sinceText = (started) => ` · ${fmtClock(Math.max(0, Math.floor(Date.now() / 1000) - started))}`;
   function setWithClock(node, text, job) {
@@ -69,7 +71,7 @@
   setInterval(() => {
     for (const node of document.querySelectorAll("[data-since]")) node.textContent = sinceText(Number(node.dataset.since));
   }, 1000);
-  const newId = () => "s" + Math.random().toString(36).slice(2, 8).padEnd(3, "0");
+  const newId = (prefix) => prefix + Math.random().toString(36).slice(2, 8).padEnd(3, "0");
   const media = (path) => "/media/" + path.split("/").map(encodeURIComponent).join("/");
 
   function toast(message, kind = "info", link) {
@@ -97,26 +99,62 @@
     });
   }
 
+  // Make a text box as tall as its text (up to a limit), so nothing is hidden behind a scrollbar.
+  function growToFit(box) {
+    if (!box.offsetParent) return; // not visible yet; measured on the next update
+    box.style.setProperty("height", "auto");
+    box.style.setProperty("height", Math.min(box.scrollHeight + 2, 260) + "px");
+  }
+
+  // Set a field from the project unless the user is typing in it.
+  function fill(input, value) {
+    if (document.activeElement !== input && input.value !== value) input.value = value;
+  }
+
   // ---------- state ----------
   const RATIO_NAMES = {
     "16:9": "Widescreen 16:9", "9:16": "Vertical 9:16", "4:3": "Classic 4:3",
     "3:4": "Portrait 3:4", "1:1": "Square 1:1", "21:9": "Cinema 21:9",
   };
   const MODELS = ["agnes-image-2.5-flash", "agnes-image-2.1-flash", "agnes-image-2.0-flash"];
+  const ROLES = { face: "Face", outfit: "Outfit", place: "Place", style: "Look", other: "Other" };
+  const MAX_REFERENCES = 5;
+  const FALLBACK_CAMERA = [["", "Auto"]]; // the real lists come from /api/status
 
   const state = {
-    view: "studio", status: {}, projects: [], project: null, jobs: [], seen: new Set(),
-    library: null, filter: "all", folder: "", trayOpen: false,
+    view: "studio", status: {}, projects: [], project: null, videoId: null, jobs: [], seen: new Set(),
+    library: null, filter: "all", folder: "", trayOpen: false, refTarget: null,
   };
   let ws = null; // references into the open project's page
   const shotView = {}; // per shot: which media is on stage
   const shotNote = {}; // per shot: last error to show
 
   const isActive = (job) => job.state === "queued" || job.state === "running";
-  const activeJob = (shotId, kind) =>
-    state.jobs.find((j) => isActive(j) && state.project && j.project === state.project.id && j.shot === shotId && (!kind || j.kind === kind));
-  const projectJob = (kind) =>
-    state.jobs.find((j) => isActive(j) && state.project && j.project === state.project.id && j.kind === kind);
+  const activeJob = (key, kind) =>
+    state.jobs.find((j) => isActive(j) && state.project && j.project === state.project.id && j.shot === key && (!kind || j.kind === kind));
+
+  // ---------- the project tree ----------
+  const video = () => {
+    const p = state.project;
+    return p.videos.find((v) => v.id === state.videoId) || p.videos[0];
+  };
+  const shotsOf = (v) => v.scenes.flatMap((c) => c.shots);
+  const allShots = (p) => p.videos.flatMap(shotsOf);
+  function locate(id, p = state.project) {
+    for (const v of p.videos) for (const c of v.scenes) for (const s of c.shots) if (s.id === id) return { video: v, scene: c, shot: s };
+    return {};
+  }
+  const shotOf = (id) => locate(id).shot;
+  const sceneOf = (id) => video().scenes.find((c) => c.id === id);
+  const lengthOf = (v, shot) => shot.seconds || v.seconds;
+  const runtimeOf = (v, shots) => shots.reduce((sum, s) => sum + lengthOf(v, s), 0);
+  const takeOf = (shot) => (shot.videos.length ? (shot.take != null && shot.take < shot.videos.length ? shot.take : shot.videos.length - 1) : null);
+  const emptyShot = (fields = {}) => ({
+    id: newId("s"), prompt: "", framing: "", movement: "", seconds: null,
+    stills: [], chosen: null, videos: [], take: null, pending: null, ...fields,
+  });
+  const emptyScene = (fields = {}) => ({ id: newId("c"), heading: "", setting: "", outfit: "", references: [], shots: [], ...fields });
+  const hasWork = (shots) => shots.some((s) => s.prompt.trim() || s.stills.length || s.videos.length);
 
   // ---------- loading ----------
   async function loadStatus() {
@@ -138,11 +176,12 @@
     if (!state.projects.length) list.append(el("li", { class: "hint" }, "No projects yet."));
     for (const p of state.projects) {
       const thumb = el("span", { class: "project-thumb" }, p.thumb ? el("img", { src: media(p.thumb), alt: "", loading: "lazy" }) : icon("film"));
+      const sub = (p.videos > 1 ? `${plural(p.videos, "video")} · ` : "") + `${plural(p.shots, "shot")} · ${timeAgo(p.updated)}`;
       const button = el("button", { class: "project-item", "aria-current": String(!!state.project && state.project.id === p.id) },
         thumb,
         el("span", { class: "project-text" },
           el("span", { class: "project-name" }, p.title), el("br"),
-          el("span", { class: "project-sub" }, `${p.shots} shot${p.shots === 1 ? "" : "s"} · ${timeAgo(p.updated)}`)));
+          el("span", { class: "project-sub" }, sub)));
       button.addEventListener("click", () => openProject(p.id));
       list.append(el("li", {}, button));
     }
@@ -157,6 +196,8 @@
       return;
     }
     store.set("studio.project", id);
+    const lastVideo = store.get("studio.video." + id);
+    state.videoId = state.project.videos.some((v) => v.id === lastVideo) ? lastVideo : state.project.videos[0].id;
     renderWorkspace();
     renderProjectList();
   }
@@ -174,8 +215,14 @@
 
   function editable(p) {
     return {
-      title: p.title, settings: p.settings, story: p.story, references: p.references,
-      shots: p.shots.map((s) => ({ id: s.id, prompt: s.prompt })),
+      title: p.title, settings: { image_model: p.settings.image_model }, story: p.story, references: p.references,
+      videos: p.videos.map((v) => ({
+        id: v.id, title: v.title, idea: v.idea, ratio: v.ratio, seconds: v.seconds,
+        scenes: v.scenes.map((c) => ({
+          id: c.id, heading: c.heading, setting: c.setting, outfit: c.outfit, references: c.references,
+          shots: c.shots.map((s) => ({ id: s.id, prompt: s.prompt, framing: s.framing, movement: s.movement, seconds: s.seconds })),
+        })),
+      })),
     };
   }
 
@@ -187,10 +234,12 @@
     saveTimer = setTimeout(save, 700);
   }
 
+  // Take what only the server changes (media, job state, full prompts) from its copy.
   function mergeServer(local, server) {
-    for (const shot of local.shots) {
-      const fresh = server.shots.find((s) => s.id === shot.id);
-      if (fresh) Object.assign(shot, { stills: fresh.stills, chosen: fresh.chosen, videos: fresh.videos, pending: fresh.pending, full_prompt: fresh.full_prompt });
+    const fresh = new Map(allShots(server).map((s) => [s.id, s]));
+    for (const shot of allShots(local)) {
+      const s = fresh.get(shot.id);
+      if (s) Object.assign(shot, { stills: s.stills, chosen: s.chosen, videos: s.videos, take: s.take, pending: s.pending, full_prompt: s.full_prompt, motion_prompt: s.motion_prompt });
     }
   }
 
@@ -204,7 +253,7 @@
     try {
       const data = await api("PUT", "/api/projects/" + project.id, editable(project));
       mergeServer(project, data);
-      if (state.project === project) { setSaveState("All changes saved"); updateAllCards(); }
+      if (state.project === project) { setSaveState("All changes saved"); updateAll(); }
       const entry = state.projects.find((p) => p.id === project.id);
       if (entry && entry.title !== project.title) { entry.title = project.title; renderProjectList(); }
     } catch (error) {
@@ -232,6 +281,10 @@
   });
 
   // ---------- workspace ----------
+  function options(select, pairs) {
+    select.replaceChildren(...pairs.map(([value, label]) => el("option", { value }, label)));
+  }
+
   function renderWorkspace() {
     const root = $("#workspace");
     root.replaceChildren();
@@ -244,130 +297,366 @@
     }
     const p = state.project;
     const node = $("#tplProject").content.cloneNode(true);
-    ws = { root: $(".project", node), cards: new Map() };
+    ws = { root: $(".project", node), cards: new Map(), scenes: new Map() };
     const q = (selector) => $(selector, node);
     Object.assign(ws, {
-      title: q(".title-input"), saveState: q(".save-state"), ratio: q(".ratio"), seconds: q(".seconds"), model: q(".model"),
-      story: q(".story"), idea: q(".idea-input"), character: q(".character-input"), outfit: q(".outfit-input"), style: q(".style-input"),
-      refList: q(".ref-list"), chooseRef: q(".choose-ref"), count: q(".count-input"), write: q(".write-shots"),
-      shots: q(".shots"), empty: q(".empty-board"), shotCount: q(".shot-count"), allStills: q(".all-stills"),
-      allVideos: q(".all-videos"), exportMovie: q(".export-movie"),
+      title: q(".title-input"), saveState: q(".save-state"), bible: q(".bible"), model: q(".model"),
+      character: q(".character-input"), outfit: q(".outfit-input"), style: q(".style-input"),
+      castRefs: q(".cast-refs"), chooseRef: q(".choose-ref"), videoTabs: q(".video-tabs"),
+      cutTitle: q(".cut-title"), runtime: q(".runtime"), ratio: q(".ratio"), seconds: q(".seconds"),
+      timeline: q(".timeline"), writer: q(".writer"), idea: q(".idea-input"), sceneCount: q(".scene-count"),
+      count: q(".count-input"), write: q(".write-shots"), scenesBox: q(".scenes"), empty: q(".empty-board"),
+      allStills: q(".all-stills"), allVideos: q(".all-videos"), exportMovie: q(".export-movie"), deleteVideo: q(".delete-video"),
     });
 
+    // Project bible
     ws.title.value = p.title;
-    for (const [value, label] of Object.entries(RATIO_NAMES)) ws.ratio.append(el("option", { value }, label));
-    for (let s = 4; s <= 12; s++) ws.seconds.append(el("option", { value: s }, `${s} seconds`));
-    for (const m of MODELS) ws.model.append(el("option", { value: m }, m.replace("agnes-", "")));
-    ws.ratio.value = p.settings.ratio;
-    ws.seconds.value = p.settings.seconds;
+    options(ws.model, MODELS.map((m) => [m, m.replace("agnes-", "")]));
     ws.model.value = p.settings.image_model;
-    ws.idea.value = p.story.idea;
     ws.character.value = p.story.character;
     ws.outfit.value = p.story.outfit;
     ws.style.value = p.story.style;
-    ws.story.open = !p.shots.length;
-    setSaveState(p.shots.length ? "All changes saved" : "");
-
+    ws.bible.open = !allShots(p).length && !p.story.character.trim();
+    setSaveState(allShots(p).length ? "All changes saved" : "");
     ws.title.addEventListener("input", () => { p.title = ws.title.value; markDirty(); });
+    ws.model.addEventListener("change", () => { p.settings.image_model = ws.model.value; markDirty(); });
+    for (const [field, input] of [["character", ws.character], ["outfit", ws.outfit], ["style", ws.style]]) {
+      input.addEventListener("input", () => { p.story[field] = input.value; markDirty(); updateAll(); });
+    }
+    ws.chooseRef.addEventListener("click", () => openRefDialog(castTarget()));
+
+    // The current video
+    options(ws.ratio, Object.entries(RATIO_NAMES));
+    options(ws.seconds, Array.from({ length: 9 }, (_, i) => [String(i + 4), `${i + 4} seconds`]));
+    ws.cutTitle.addEventListener("input", () => { video().title = ws.cutTitle.value; markDirty(); renderVideoTabs(); });
     ws.ratio.addEventListener("change", () => {
-      p.settings.ratio = ws.ratio.value;
+      const v = video();
+      v.ratio = ws.ratio.value;
       applyRatio();
       markDirty();
-      if (p.shots.some((s) => s.stills.length || s.videos.length)) toast("New stills and videos will use this shape. Existing ones keep theirs.");
+      renderVideoTabs();
+      if (shotsOf(v).some((s) => s.stills.length || s.videos.length)) toast("New stills and videos will use this shape. Existing ones keep theirs.");
     });
-    ws.seconds.addEventListener("change", () => { p.settings.seconds = Number(ws.seconds.value); markDirty(); });
-    ws.model.addEventListener("change", () => { p.settings.image_model = ws.model.value; markDirty(); });
-    for (const [field, input] of [["idea", ws.idea], ["character", ws.character], ["outfit", ws.outfit], ["style", ws.style]]) {
-      input.addEventListener("input", () => { p.story[field] = input.value; markDirty(); });
-    }
-    q(".choose-ref").addEventListener("click", openRefDialog);
-    ws.write.addEventListener("click", onWrite);
-    q(".add-shot").addEventListener("click", addShot);
-    ws.allStills.addEventListener("click", makeAllStills);
+    ws.seconds.addEventListener("change", () => { video().seconds = Number(ws.seconds.value); markDirty(); updateAll(); });
+    ws.idea.addEventListener("input", () => { video().idea = ws.idea.value; markDirty(); });
+    ws.write.addEventListener("click", onWriteVideo);
+    ws.allStills.addEventListener("click", () => makeStills(shotsOf(video())));
     ws.allVideos.addEventListener("click", animateAll);
-    ws.exportMovie.addEventListener("click", () => startJob(`/api/projects/${p.id}/export`, {}));
+    ws.exportMovie.addEventListener("click", () => startJob(`/api/projects/${p.id}/videos/${video().id}/export`, {}));
+    ws.deleteVideo.addEventListener("click", deleteVideo);
+    q(".new-video").addEventListener("click", addVideo);
+    q(".add-scene").addEventListener("click", addScene);
     q(".open-folder").addEventListener("click", async () => {
       try { await api("POST", `/api/projects/${p.id}/open-folder`, {}); } catch (error) { toast(error.message, "error"); }
     });
     q(".delete-project").addEventListener("click", deleteProject);
 
     root.append(node);
-    applyRatio();
-    updateReference();
-    renderShots();
+    renderCastRefs();
+    renderCut();
   }
 
   function applyRatio() {
-    const [w, h] = state.project.settings.ratio.split(":").map(Number);
+    const [w, h] = video().ratio.split(":").map(Number);
     ws.root.style.setProperty("--ratio", `${w} / ${h}`);
-    ws.root.style.setProperty("--stage-max", (w >= h ? 480 : Math.round((480 * w) / h)) + "px");
+    ws.root.style.setProperty("--stage-max", (w >= h ? 440 : Math.round((440 * w) / h)) + "px");
   }
 
-  const ROLES = { face: "Face", outfit: "Outfit", place: "Place", style: "Style", other: "Other" };
-  const MAX_REFERENCES = 5;
-
-  function updateReference() {
+  function renderVideoTabs() {
     const p = state.project;
-    ws.refList.replaceChildren(...p.references.map((ref, index) => {
+    const key = JSON.stringify([video().id, p.videos.map((v) => [v.id, v.title, v.ratio, runtimeOf(v, shotsOf(v))])]);
+    if (ws.videoTabs.dataset.key === key) return;
+    ws.videoTabs.dataset.key = key;
+    ws.videoTabs.replaceChildren(...p.videos.map((v) => {
+      const shots = shotsOf(v);
+      const tab = el("button", { class: "video-tab", role: "tab", "aria-selected": String(v.id === video().id) },
+        el("span", { class: "video-tab-name" }, v.title || "Untitled video"),
+        el("span", { class: "video-tab-sub" }, `${v.ratio} · ${fmtRuntime(runtimeOf(v, shots))}`));
+      tab.addEventListener("click", () => switchVideo(v.id));
+      return tab;
+    }));
+  }
+
+  function switchVideo(id) {
+    state.videoId = id;
+    store.set("studio.video." + state.project.id, id);
+    renderCut();
+  }
+
+  // Everything that belongs to the current video: its fields, then its scenes and shots.
+  function renderCut() {
+    const v = video();
+    ws.cutTitle.value = v.title;
+    ws.ratio.value = v.ratio;
+    ws.seconds.value = String(v.seconds);
+    ws.idea.value = v.idea;
+    ws.writer.open = !shotsOf(v).length;
+    ws.deleteVideo.hidden = state.project.videos.length < 2;
+    applyRatio();
+    renderVideoTabs();
+    renderScenes();
+  }
+
+  // ---------- references (cast and places) ----------
+  const castTarget = () => ({
+    label: "cast", list: () => state.project.references, room: () => MAX_REFERENCES,
+    after: renderCastRefs,
+  });
+  const placeTarget = (cid) => ({
+    label: "place", list: () => sceneOf(cid).references,
+    room: () => MAX_REFERENCES - state.project.references.length,
+    after: updateAll,
+  });
+
+  function renderRefList(list, refs, after) {
+    list.replaceChildren(...refs.map((ref, index) => {
       const role = el("select", { "aria-label": "What this photo is for" },
         ...Object.entries(ROLES).map(([value, label]) => el("option", { value }, label)));
       role.value = ref.role;
       role.addEventListener("change", () => { ref.role = role.value; markDirty(); });
       const remove = el("button", { class: "btn ghost small", "aria-label": "Remove this reference photo" }, "Remove");
-      remove.addEventListener("click", () => { p.references.splice(index, 1); updateReference(); markDirty(); });
+      remove.addEventListener("click", () => { refs.splice(index, 1); after(); markDirty(); });
       return el("li", { class: "ref-item" }, el("img", { src: media(ref.file), alt: "" }), role, remove);
     }));
-    ws.chooseRef.disabled = p.references.length >= MAX_REFERENCES;
-    updateAllCards();
+  }
+
+  function renderCastRefs() {
+    renderRefList(ws.castRefs, state.project.references, renderCastRefs);
+    ws.chooseRef.disabled = state.project.references.length >= MAX_REFERENCES;
+    updateAll();
+  }
+
+  // ---------- scenes ----------
+  function renderScenes() {
+    const v = video();
+    const wantedScenes = new Set(v.scenes.map((c) => c.id));
+    const wantedShots = new Set(shotsOf(v).map((s) => s.id));
+    for (const [id, section] of ws.scenes) if (!wantedScenes.has(id)) { section.remove(); ws.scenes.delete(id); }
+    for (const [id, card] of ws.cards) if (!wantedShots.has(id)) { card.remove(); ws.cards.delete(id); }
+    v.scenes.forEach((scene, index) => {
+      let section = ws.scenes.get(scene.id);
+      if (!section) { section = makeScene(scene.id); ws.scenes.set(scene.id, section); }
+      if (ws.scenesBox.children[index] !== section) ws.scenesBox.insertBefore(section, ws.scenesBox.children[index] || null);
+      const box = $(".shots", section);
+      scene.shots.forEach((shot, i) => {
+        let card = ws.cards.get(shot.id);
+        if (!card) { card = makeCard(shot.id); ws.cards.set(shot.id, card); }
+        if (box.children[i] !== card) box.insertBefore(card, box.children[i] || null);
+      });
+    });
+    ws.empty.hidden = v.scenes.length > 0;
+    updateAll();
+  }
+
+  function makeScene(id) {
+    const section = $("#tplScene").content.cloneNode(true).firstElementChild;
+    const q = (selector) => $(selector, section);
+    q(".scene-heading").addEventListener("input", (event) => { sceneOf(id).heading = event.target.value; markDirty(); updateTimeline(); });
+    q(".setting-input").addEventListener("input", (event) => { sceneOf(id).setting = event.target.value; growToFit(event.target); markDirty(); updateAll(); });
+    q(".costume-input").addEventListener("input", (event) => { sceneOf(id).outfit = event.target.value; growToFit(event.target); markDirty(); updateAll(); });
+    q(".scene-details").addEventListener("toggle", () => updateAll());
+    q(".choose-place").addEventListener("click", () => openRefDialog(placeTarget(id)));
+    q(".add-shot").addEventListener("click", () => addShot(id));
+    q(".write-scene").addEventListener("click", () => onWriteScene(id));
+    q(".scene-stills").addEventListener("click", () => makeStills(sceneOf(id).shots));
+    q(".move-up").addEventListener("click", () => moveScene(id, -1));
+    q(".move-down").addEventListener("click", () => moveScene(id, 1));
+    q(".remove-scene").addEventListener("click", () => removeScene(id));
+    return section;
+  }
+
+  function updateScene(section, scene, index) {
+    const q = (selector) => $(selector, section);
+    const v = video();
+    const n = index + 1;
+    q(".scene-num").textContent = `Scene ${n}`;
+    fill(q(".scene-heading"), scene.heading);
+    q(".scene-heading").setAttribute("aria-label", `Heading of scene ${n}`);
+    q(".scene-time").textContent = `${plural(scene.shots.length, "shot")} · ${fmtRuntime(runtimeOf(v, scene.shots))}`;
+    const setting = q(".setting-input"), costume = q(".costume-input");
+    fill(setting, scene.setting);
+    fill(costume, scene.outfit);
+    growToFit(setting);
+    growToFit(costume);
+    const bits = [scene.setting.trim() ? "setting" : "", scene.outfit.trim() ? "costume change" : "",
+      scene.references.length ? plural(scene.references.length, "place photo") : ""].filter(Boolean);
+    q(".scene-summary").textContent = bits.length ? "· " + bits.join(", ") : "· none yet";
+    const room = MAX_REFERENCES - state.project.references.length;
+    const key = JSON.stringify([scene.references, room]);
+    if (q(".place-refs").dataset.key !== key) {
+      q(".place-refs").dataset.key = key;
+      renderRefList(q(".place-refs"), scene.references, updateAll);
+    }
+    q(".ref-room").textContent = room > 0
+      ? `Agnes takes 5 photos per still. The cast uses ${state.project.references.length}, so up to ${room} place photos are used.`
+      : "The cast already uses all 5 photos, so place photos are not used.";
+    q(".ref-room").classList.toggle("error", scene.references.length > room);
+    q(".choose-place").disabled = scene.references.length >= MAX_REFERENCES;
+    const up = q(".move-up"), down = q(".move-down");
+    up.disabled = index === 0;
+    down.disabled = index === v.scenes.length - 1;
+    up.setAttribute("aria-label", `Move scene ${n} up`);
+    down.setAttribute("aria-label", `Move scene ${n} down`);
+    q(".remove-scene").setAttribute("aria-label", `Remove scene ${n}`);
+    const writing = activeJob(scene.id, "write");
+    const write = q(".write-scene");
+    write.disabled = !!writing;
+    write.replaceChildren(writing ? el("span", { class: "spinner" }) : icon("sparkle"), writing ? "Writing…" : "Write shots");
+    q(".scene-stills").disabled = !scene.shots.some((s) => s.prompt.trim() && !s.stills.length);
+  }
+
+  function addScene() {
+    const v = video();
+    const scene = emptyScene({ heading: `Scene ${v.scenes.length + 1}` });
+    v.scenes.push(scene);
+    renderScenes();
+    markDirty();
+    const section = ws.scenes.get(scene.id);
+    section.scrollIntoView({ block: "start", behavior: "smooth" });
+    $(".scene-heading", section).select();
+  }
+
+  function moveScene(id, delta) {
+    const scenes = video().scenes;
+    const from = scenes.findIndex((c) => c.id === id);
+    const to = from + delta;
+    if (to < 0 || to >= scenes.length) return;
+    [scenes[from], scenes[to]] = [scenes[to], scenes[from]];
+    renderScenes();
+    markDirty();
+  }
+
+  async function removeScene(id) {
+    const scene = sceneOf(id);
+    if (hasWork(scene.shots) || scene.setting.trim()) {
+      const sure = await confirmDialog({
+        title: `Remove "${scene.heading || "this scene"}"?`,
+        body: `Its ${plural(scene.shots.length, "shot")} leave the storyboard. Any images and videos stay in the Library.`,
+        ok: "Remove scene", danger: true,
+      });
+      if (!sure) return;
+    }
+    video().scenes = video().scenes.filter((c) => c.id !== id);
+    renderScenes();
+    markDirty();
+  }
+
+  // ---------- videos ----------
+  function addVideo() {
+    const p = state.project;
+    const v = {
+      id: newId("v"), title: `Video ${p.videos.length + 1}`, idea: video().idea, ratio: video().ratio, seconds: video().seconds,
+      scenes: [emptyScene({ heading: "Scene 1" })],
+    };
+    p.videos.push(v);
+    markDirty();
+    switchVideo(v.id);
+    ws.cutTitle.select();
+    toast("New video added. It shares the project bible; give it its own shape and scenes.");
+  }
+
+  async function deleteVideo() {
+    const p = state.project;
+    const v = video();
+    if (p.videos.length < 2) return;
+    const sure = await confirmDialog({
+      title: `Delete "${v.title}"?`,
+      body: `Its ${plural(v.scenes.length, "scene")} and ${plural(shotsOf(v).length, "shot")} leave the project. Any images and videos stay in the Library.`,
+      ok: "Delete video", danger: true,
+    });
+    if (!sure) return;
+    p.videos = p.videos.filter((x) => x.id !== v.id);
+    markDirty();
+    switchVideo(p.videos[0].id);
+  }
+
+  // ---------- timeline ----------
+  function updateTimeline() {
+    if (!ws) return;
+    const v = video();
+    const key = JSON.stringify(v.scenes.map((c) => [c.id, c.heading, c.shots.map((s) => [s.id, lengthOf(v, s),
+      s.stills.length ? s.stills[s.chosen ?? s.stills.length - 1].file : "", s.videos.length, !!s.pending, !!activeJob(s.id)])]));
+    if (ws.timeline.dataset.key === key) return;
+    ws.timeline.dataset.key = key;
+    const total = runtimeOf(v, shotsOf(v));
+    ws.timeline.hidden = !total;
+    ws.timeline.replaceChildren(...v.scenes.filter((c) => c.shots.length).map((scene) => {
+      const n = v.scenes.indexOf(scene) + 1;
+      const group = el("div", { class: "tl-scene", style: null },
+        el("span", { class: "tl-label" }, `${n}${scene.heading ? " · " + scene.heading : ""}`));
+      group.style.setProperty("flex-grow", String(runtimeOf(v, scene.shots)));
+      const row = el("div", { class: "tl-shots" });
+      scene.shots.forEach((shot, i) => {
+        const still = shot.stills.length ? shot.stills[shot.chosen ?? shot.stills.length - 1].file : null;
+        const status = activeJob(shot.id) || shot.pending ? "busy" : shot.videos.length ? "done" : still ? "still" : "empty";
+        const words = { busy: "being made", done: "video ready", still: "still only", empty: "nothing yet" }[status];
+        const tile = el("button", { class: "tl-shot " + status, title: `Shot ${n}.${i + 1} · ${lengthOf(v, shot)}s · ${words}`, "aria-label": `Shot ${n}.${i + 1}, ${lengthOf(v, shot)} seconds, ${words}` },
+          still ? el("img", { src: media(still), alt: "", loading: "lazy" }) : null,
+          el("span", { class: "tl-dot" }));
+        tile.style.setProperty("flex-grow", String(lengthOf(v, shot)));
+        tile.addEventListener("click", () => {
+          const card = ws.cards.get(shot.id);
+          if (card) { card.scrollIntoView({ block: "center", behavior: "smooth" }); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1200); }
+        });
+        row.append(tile);
+      });
+      group.append(row);
+      return group;
+    }));
+  }
+
+  // ---------- updates ----------
+  function updateAll() {
+    if (!ws) return;
+    const v = video();
+    v.scenes.forEach((scene, index) => {
+      const section = ws.scenes.get(scene.id);
+      if (section) updateScene(section, scene, index);
+      scene.shots.forEach((shot, i) => {
+        const card = ws.cards.get(shot.id);
+        if (card) updateCard(card, scene, shot, index, i);
+      });
+    });
+    const shots = shotsOf(v);
+    ws.runtime.textContent = `${plural(v.scenes.length, "scene")} · ${plural(shots.length, "shot")} · ${fmtRuntime(runtimeOf(v, shots))}`;
+    updateTimeline();
+    updateBoardButtons();
+    renderVideoTabs();
   }
 
   function updateBoardButtons() {
-    if (!ws) return;
-    const p = state.project;
-    const writing = projectJob("write");
+    const v = video();
+    const shots = shotsOf(v);
+    const writing = activeJob(v.id, "write");
     ws.write.disabled = !!writing;
-    ws.write.replaceChildren(writing ? el("span", { class: "spinner" }) : icon("sparkle"), writing ? "Writing shots…" : "Write shots with AI");
-    ws.allStills.disabled = !p.shots.length;
-    ws.allVideos.disabled = !p.shots.length;
-    ws.exportMovie.hidden = !(state.status.ffmpeg && p.shots.some((s) => s.videos.length));
-    ws.exportMovie.disabled = !!projectJob("export");
+    ws.write.replaceChildren(writing ? el("span", { class: "spinner" }) : icon("sparkle"), writing ? "Writing scenes…" : "Write scenes");
+    ws.allStills.disabled = !shots.length;
+    ws.allVideos.disabled = !shots.length;
+    ws.exportMovie.hidden = !(state.status.ffmpeg && shots.some((s) => s.videos.length));
+    ws.exportMovie.disabled = !!activeJob(v.id, "export");
   }
 
   // ---------- shots ----------
-  function renderShots() {
-    const p = state.project;
-    const wanted = new Set(p.shots.map((s) => s.id));
-    for (const [id, card] of ws.cards) if (!wanted.has(id)) { card.remove(); ws.cards.delete(id); }
-    p.shots.forEach((shot, index) => {
-      let card = ws.cards.get(shot.id);
-      if (!card) { card = makeCard(shot.id); ws.cards.set(shot.id, card); }
-      if (ws.shots.children[index] !== card) ws.shots.insertBefore(card, ws.shots.children[index] || null);
-    });
-    ws.shotCount.textContent = p.shots.length ? `(${p.shots.length})` : "";
-    ws.empty.hidden = p.shots.length > 0;
-    ws.shots.hidden = !p.shots.length;
-    updateAllCards();
-  }
-
-  function updateAllCards() {
-    if (!ws) return;
-    state.project.shots.forEach((shot, index) => {
-      const card = ws.cards.get(shot.id);
-      if (card) updateCard(card, shot, index);
-    });
-    updateBoardButtons();
-  }
-
-  const shotOf = (id) => state.project.shots.find((s) => s.id === id);
   const jobPath = (id, action) => `/api/projects/${state.project.id}/shots/${id}/${action}`;
 
   function makeCard(id) {
     const card = $("#tplShot").content.cloneNode(true).firstElementChild;
     const q = (selector) => $(selector, card);
     const view = (shotView[id] = shotView[id] || {});
+    const framings = state.status.framings || FALLBACK_CAMERA;
+    const movements = state.status.movements || FALLBACK_CAMERA;
+    options(q(".framing"), framings);
+    options(q(".movement"), movements);
     q(".prompt").addEventListener("input", (event) => { shotOf(id).prompt = event.target.value; growToFit(event.target); markDirty(); });
     q(".prompt").addEventListener("keydown", (event) => {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); startJob(jobPath(id, "still"), {}, id); }
+    });
+    q(".framing").addEventListener("change", (event) => { shotOf(id).framing = event.target.value; markDirty(); });
+    q(".movement").addEventListener("change", (event) => { shotOf(id).movement = event.target.value; markDirty(); });
+    q(".length").addEventListener("change", (event) => {
+      shotOf(id).seconds = event.target.value ? Number(event.target.value) : null;
+      markDirty();
+      updateAll();
     });
     q(".move-up").addEventListener("click", () => moveShot(id, -1));
     q(".move-down").addEventListener("click", () => moveShot(id, 1));
@@ -377,18 +666,20 @@
     q(".ref-video").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "reference" }, id));
     q(".text-video").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "text" }, id));
     q(".check-again").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "resume" }, id));
-    q(".tab-still").addEventListener("click", () => { view.show = "still"; updateAllCards(); });
-    q(".tab-video").addEventListener("click", () => { view.show = "video"; updateAllCards(); });
+    q(".tab-still").addEventListener("click", () => { view.show = "still"; updateAll(); });
+    q(".tab-video").addEventListener("click", () => { view.show = "video"; updateAll(); });
     return card;
   }
 
-  function updateCard(card, shot, index) {
+  function updateCard(card, scene, shot, sceneIndex, index) {
     const q = (selector) => $(selector, card);
-    const n = index + 1;
+    const v = video();
+    const n = `${sceneIndex + 1}.${index + 1}`;
     const view = (shotView[shot.id] = shotView[shot.id] || {});
     const hasStill = shot.stills.length > 0;
     const hasVideo = shot.videos.length > 0;
     const chosen = hasStill ? (shot.chosen ?? shot.stills.length - 1) : null;
+    const take = takeOf(shot);
 
     // Jump to new results as they arrive, and never show media that is not there.
     if (view.nStills !== undefined && shot.stills.length > view.nStills) view.show = "still";
@@ -398,20 +689,32 @@
     if (!view.show) view.show = hasVideo ? "video" : "still";
     if (view.show === "video" && !hasVideo) view.show = "still";
     if (view.show === "still" && !hasStill && hasVideo) view.show = "video";
-    view.video = Math.min(Math.max(view.video ?? shot.videos.length - 1, 0), Math.max(shot.videos.length - 1, 0));
+    view.video = Math.min(Math.max(view.video ?? take ?? 0, 0), Math.max(shot.videos.length - 1, 0));
 
     q(".shot-num").textContent = `Shot ${n}`;
+    const shots = scene.shots;
+    const scenes = v.scenes;
     const up = q(".move-up"), down = q(".move-down"), remove = q(".remove-shot");
-    up.disabled = index === 0;
-    down.disabled = index === state.project.shots.length - 1;
-    up.setAttribute("aria-label", `Move shot ${n} up`);
-    down.setAttribute("aria-label", `Move shot ${n} down`);
+    up.disabled = sceneIndex === 0 && index === 0;
+    down.disabled = sceneIndex === scenes.length - 1 && index === shots.length - 1;
+    up.setAttribute("aria-label", index === 0 ? `Move shot ${n} to the previous scene` : `Move shot ${n} up`);
+    down.setAttribute("aria-label", index === shots.length - 1 ? `Move shot ${n} to the next scene` : `Move shot ${n} down`);
     remove.setAttribute("aria-label", `Remove shot ${n}`);
     const prompt = q(".prompt");
     prompt.setAttribute("aria-label", `Prompt for shot ${n}`);
-    if (document.activeElement !== prompt && prompt.value !== shot.prompt) prompt.value = shot.prompt;
+    fill(prompt, shot.prompt);
     growToFit(prompt);
-    q(".full .mono").textContent = shot.full_prompt || "Save a prompt to see the full text.";
+    const framing = q(".framing"), movement = q(".movement"), length = q(".length");
+    if (framing.value !== shot.framing) framing.value = shot.framing;
+    if (movement.value !== shot.movement) movement.value = shot.movement;
+    const lengthKey = String(v.seconds);
+    if (length.dataset.key !== lengthKey) {
+      length.dataset.key = lengthKey;
+      options(length, [["", `Default (${v.seconds}s)`], ...Array.from({ length: 9 }, (_, i) => [String(i + 4), `${i + 4} seconds`])]);
+    }
+    length.value = shot.seconds ? String(shot.seconds) : "";
+    q(".still-prompt").textContent = shot.full_prompt || "Save a prompt to see the full text.";
+    q(".motion-prompt").textContent = shot.motion_prompt || "Save a prompt to see the full text.";
 
     // Stage
     const showVideo = view.show === "video" && hasVideo;
@@ -422,9 +725,9 @@
     if (stage.dataset.key !== key) {
       stage.dataset.key = key;
       if (showVideo) {
-        const video = el("video", { src: media(videoFile), controls: true, loop: true, playsinline: true, preload: "metadata", "aria-label": `Video for shot ${n}` });
-        if (stillFile) video.poster = media(stillFile);
-        stage.replaceChildren(video);
+        const player = el("video", { src: media(videoFile), controls: true, loop: true, playsinline: true, preload: "metadata", "aria-label": `Take ${view.video + 1} of shot ${n}` });
+        if (stillFile) player.poster = media(stillFile);
+        stage.replaceChildren(player);
       } else if (hasStill) {
         stage.replaceChildren(el("img", { src: media(stillFile), alt: `Still for shot ${n}` }));
       } else {
@@ -434,9 +737,10 @@
     q(".stage-tabs").hidden = !(hasStill && hasVideo);
     q(".tab-still").setAttribute("aria-pressed", String(!showVideo));
     q(".tab-video").setAttribute("aria-pressed", String(showVideo));
+    q(".in-cut").hidden = !(showVideo && view.video === take && shot.videos.length > 1);
 
-    // Versions
-    const versionsKey = JSON.stringify([shot.stills.map((s) => s.file), chosen, shot.videos.map((v) => v.file), view.video, showVideo]);
+    // Versions: stills to animate from, and takes for the cut
+    const versionsKey = JSON.stringify([shot.stills.map((s) => s.file), chosen, shot.videos.map((x) => x.file), view.video, showVideo, take]);
     const versions = q(".versions");
     versions.hidden = !(hasStill || hasVideo);
     if (versions.dataset.key !== versionsKey) {
@@ -448,7 +752,7 @@
         stills.append(el("span", { class: "strip-label" }, "Stills"));
         shot.stills.forEach((still, i) => {
           const thumb = el("button", { class: "thumb", "aria-pressed": String(i === chosen && !showVideo), "aria-label": `Use still ${i + 1}` }, el("img", { src: media(still.file), alt: "", loading: "lazy" }));
-          thumb.addEventListener("click", () => chooseStill(shot.id, i));
+          thumb.addEventListener("click", () => choose(shot.id, "still", i));
           stills.append(thumb);
         });
         const drop = el("button", { class: "btn ghost small" }, "Remove this still");
@@ -456,14 +760,19 @@
         stills.append(drop);
       }
       if (hasVideo) {
-        videos.append(el("span", { class: "strip-label" }, "Videos"));
-        shot.videos.forEach((video, i) => {
-          const thumb = el("button", { class: "thumb", "aria-pressed": String(i === view.video && showVideo), "aria-label": `Show video ${i + 1}` },
+        videos.append(el("span", { class: "strip-label" }, "Takes"));
+        shot.videos.forEach((clip, i) => {
+          const thumb = el("button", { class: "thumb" + (i === take ? " take" : ""), "aria-pressed": String(i === view.video && showVideo), "aria-label": `Show take ${i + 1}` + (i === take ? " (in the cut)" : "") },
             stillFile ? el("img", { src: media(stillFile), alt: "" }) : null, icon("play"));
-          thumb.addEventListener("click", () => { view.show = "video"; view.video = i; updateAllCards(); });
+          thumb.addEventListener("click", () => { view.show = "video"; view.video = i; updateAll(); });
           videos.append(thumb);
         });
-        const drop = el("button", { class: "btn ghost small" }, "Remove this video");
+        if (showVideo && view.video !== take) {
+          const use = el("button", { class: "btn small" }, icon("check"), "Use this take in the cut");
+          use.addEventListener("click", () => choose(shot.id, "video", view.video));
+          videos.append(use);
+        }
+        const drop = el("button", { class: "btn ghost small" }, "Remove this take");
         drop.addEventListener("click", () => removeMedia(shot.id, "video", view.video));
         videos.append(drop);
       }
@@ -487,10 +796,12 @@
     makeStill.disabled = stillBusy;
     const animate = q(".animate");
     animate.hidden = !hasStill || !!shot.pending;
+    animate.textContent = hasVideo ? "Animate again" : "Animate still";
     animate.disabled = videoBusy;
     const refVideo = q(".ref-video");
-    const generated = new Set(state.project.shots.flatMap((s) => s.stills.map((st) => st.file)));
-    refVideo.hidden = !!shot.pending || !(hasStill || state.project.references.some((r) => generated.has(r.file)));
+    const generated = new Set(allShots(state.project).flatMap((s) => s.stills.map((st) => st.file)));
+    const refs = [...state.project.references, ...scene.references];
+    refVideo.hidden = !!shot.pending || !(hasStill || refs.some((r) => generated.has(r.file)));
     refVideo.disabled = videoBusy;
     q(".text-video").hidden = !!shot.pending;
     q(".text-video").disabled = videoBusy;
@@ -506,35 +817,39 @@
     status.textContent = job ? "" : shot.pending ? "Agnes was still making a video for this shot. Use Check again." : note || "";
   }
 
-  // Make a prompt box as tall as its text (up to a limit), so nothing is hidden behind a scrollbar.
-  function growToFit(box) {
-    if (!box.offsetParent) return; // not visible yet; measured on the next update
-    box.style.setProperty("height", "auto");
-    box.style.setProperty("height", Math.min(box.scrollHeight + 2, 260) + "px");
-  }
-
-  function addShot() {
-    const shot = { id: newId(), prompt: "", stills: [], chosen: null, videos: [], pending: null };
-    state.project.shots.push(shot);
-    renderShots();
+  function addShot(cid) {
+    const shot = emptyShot();
+    sceneOf(cid).shots.push(shot);
+    renderScenes();
     markDirty();
     const card = ws.cards.get(shot.id);
     card.scrollIntoView({ block: "center", behavior: "smooth" });
     $(".prompt", card).focus();
   }
 
+  // Up and down move within a scene; past its first or last shot, into the scene next to it.
   function moveShot(id, delta) {
-    const shots = state.project.shots;
+    const scenes = video().scenes;
+    const si = scenes.findIndex((c) => c.shots.some((s) => s.id === id));
+    if (si < 0) return;
+    const shots = scenes[si].shots;
     const from = shots.findIndex((s) => s.id === id);
     const to = from + delta;
-    if (to < 0 || to >= shots.length) return;
-    [shots[from], shots[to]] = [shots[to], shots[from]];
-    renderShots();
+    if (to >= 0 && to < shots.length) {
+      [shots[from], shots[to]] = [shots[to], shots[from]];
+    } else {
+      const target = scenes[si + delta];
+      if (!target) return;
+      const [shot] = shots.splice(from, 1);
+      if (delta < 0) target.shots.push(shot); else target.shots.unshift(shot);
+      toast(`Moved to scene ${si + delta + 1}.`);
+    }
+    renderScenes();
     markDirty();
   }
 
   async function removeShot(id) {
-    const shot = shotOf(id);
+    const { scene, shot } = locate(id);
     if (shot.prompt.trim() || shot.stills.length || shot.videos.length) {
       const sure = await confirmDialog({
         title: "Remove this shot?",
@@ -543,19 +858,20 @@
       });
       if (!sure) return;
     }
-    state.project.shots = state.project.shots.filter((s) => s.id !== id);
-    renderShots();
+    scene.shots = scene.shots.filter((s) => s.id !== id);
+    renderScenes();
     markDirty();
   }
 
-  async function chooseStill(id, index) {
+  async function choose(id, kind, index) {
     const shot = shotOf(id);
-    shot.chosen = index;
-    shotView[id].show = "still";
-    updateAllCards();
+    if (kind === "still") { shot.chosen = index; shotView[id].show = "still"; } else shot.take = index;
+    updateAll();
     try {
       await flushSave();
-      mergeServer(state.project, await api("POST", jobPath(id, "choose"), { index }));
+      mergeServer(state.project, await api("POST", jobPath(id, "choose"), { kind, index }));
+      updateAll();
+      if (kind === "video") toast("This take goes into the cut.");
     } catch (error) { toast(error.message, "error"); }
   }
 
@@ -563,7 +879,7 @@
     try {
       await flushSave();
       mergeServer(state.project, await api("POST", jobPath(id, "remove"), { kind, index }));
-      updateAllCards();
+      updateAll();
       toast("Removed from this shot. The file is still in the Library.");
     } catch (error) { toast(error.message, "error"); }
   }
@@ -576,71 +892,110 @@
       if (shotId) delete shotNote[shotId];
       state.jobs.unshift(job);
       renderTray();
-      updateAllCards();
+      updateAll();
     } catch (error) {
       toast(error.message, "error");
     }
   }
 
-  async function onWrite() {
+  const counts = () => ({
+    scenes: Math.min(8, Math.max(1, parseInt(ws.sceneCount.value, 10) || 2)),
+    shots: Math.min(8, Math.max(1, parseInt(ws.count.value, 10) || 3)),
+  });
+
+  async function onWriteVideo() {
     const p = state.project;
-    if (!p.story.idea.trim()) { toast("Describe your idea first.", "error"); ws.idea.focus(); return; }
-    if (p.shots.some((s) => s.prompt.trim() || s.stills.length || s.videos.length)) {
+    const v = video();
+    if (!v.idea.trim()) { toast("Describe the idea for this video first.", "error"); ws.writer.open = true; ws.idea.focus(); return; }
+    if (hasWork(shotsOf(v))) {
       const sure = await confirmDialog({
-        title: "Replace the current shots?",
-        body: "The new shots replace the ones on the storyboard. Images and videos you already made stay in the Library.",
-        ok: "Replace shots", danger: true,
+        title: "Replace this video's scenes?",
+        body: "The new scenes and shots replace the ones in this video, including scene settings and place photos. Images and videos you already made stay in the Library.",
+        ok: "Replace scenes", danger: true,
       });
       if (!sure) return;
     }
-    const count = Math.min(12, Math.max(1, parseInt(ws.count.value, 10) || 4));
-    await startJob(`/api/projects/${p.id}/write`, { idea: p.story.idea, character: p.story.character, outfit: p.story.outfit, count });
+    const { scenes, shots } = counts();
+    await startJob(`/api/projects/${p.id}/write`, { video: v.id, idea: v.idea, scenes, shots });
   }
 
-  async function makeAllStills() {
-    const todo = state.project.shots.filter((s) => s.prompt.trim() && !s.stills.length && !activeJob(s.id, "still"));
+  async function onWriteScene(cid) {
+    const v = video();
+    const scene = sceneOf(cid);
+    if (!v.idea.trim()) { toast("Describe the idea for this video first, in Write with AI.", "error"); ws.writer.open = true; ws.idea.focus(); return; }
+    if (hasWork(scene.shots)) {
+      const sure = await confirmDialog({
+        title: `Rewrite the shots of "${scene.heading || "this scene"}"?`,
+        body: "The new shots replace this scene's shots. Images and videos you already made stay in the Library.",
+        ok: "Rewrite shots", danger: true,
+      });
+      if (!sure) return;
+    }
+    await startJob(`/api/projects/${state.project.id}/write`, { video: v.id, scene: cid, idea: v.idea, scenes: 1, shots: counts().shots });
+  }
+
+  async function makeStills(shots) {
+    const todo = shots.filter((s) => s.prompt.trim() && !s.stills.length && !activeJob(s.id, "still"));
     if (!todo.length) { toast("Every shot with a prompt already has a still."); return; }
     for (const shot of todo) await startJob(jobPath(shot.id, "still"), {}, shot.id);
-    toast(`Making ${todo.length} still${todo.length === 1 ? "" : "s"}. They appear on the cards as they finish.`);
+    toast(`Making ${plural(todo.length, "still")}. They appear on the cards as they finish.`);
   }
 
   async function animateAll() {
-    const todo = state.project.shots.filter((s) => s.prompt.trim() && !s.videos.length && !s.pending && !activeJob(s.id, "video"));
-    if (!todo.length) { toast("Every shot already has a video or is being made."); return; }
+    const todo = shotsOf(video()).filter((s) => s.prompt.trim() && !s.videos.length && !s.pending && !activeJob(s.id, "video"));
+    if (!todo.length) { toast("Every shot already has a take or is being made."); return; }
     const noStill = todo.filter((s) => !s.stills.length).length;
     const minutes = todo.length * 8;
     const sure = await confirmDialog({
-      title: `Make ${todo.length} video${todo.length === 1 ? "" : "s"}?`,
+      title: `Make ${plural(todo.length, "video")}?`,
       body: `Videos are made one at a time on the free tier, about 6 to 10 minutes each: roughly ${minutes} minutes in all, plus any wait while Agnes's queue is full.` +
         (noStill ? ` ${noStill} shot${noStill === 1 ? " has" : "s have"} no still, so ${noStill === 1 ? "it" : "they"} will be made from text only.` : ""),
       ok: "Start",
     });
     if (!sure) return;
-    for (const shot of todo) {
-      const mode = shot.stills.length ? "keyframe" : "text";
-      await startJob(jobPath(shot.id, "video"), { mode }, shot.id);
+    for (const shot of todo) await startJob(jobPath(shot.id, "video"), { mode: shot.stills.length ? "keyframe" : "text" }, shot.id);
+  }
+
+  // A finished breakdown goes into the tree here: the browser owns the tree's text and order.
+  function applyBreakdown(p, result) {
+    const v = p.videos.find((x) => x.id === result.video);
+    if (!v) return 0;
+    const shot = (s) => emptyShot({ prompt: s.prompt, framing: s.framing, movement: s.movement });
+    let made = 0;
+    if (result.scene) {
+      const scene = v.scenes.find((c) => c.id === result.scene);
+      const written = result.scenes[0];
+      if (!scene || !written) return 0;
+      scene.shots = written.shots.map(shot);
+      if (!scene.setting.trim() && written.setting) scene.setting = written.setting;
+      made = scene.shots.length;
+    } else {
+      v.scenes = result.scenes.map((c, i) => emptyScene({ heading: c.heading || `Scene ${i + 1}`, setting: c.setting, shots: c.shots.map(shot) }));
+      made = shotsOf(v).length;
     }
+    if (!p.story.outfit.trim() && result.outfit) p.story.outfit = result.outfit;
+    return made;
   }
 
   async function applyWritten(job) {
-    const { outfit, shots } = job.result;
-    const fresh = shots.map((prompt) => ({ id: newId(), prompt, stills: [], chosen: null, videos: [], pending: null }));
+    const result = job.result;
     if (state.project && state.project.id === job.project) {
       const p = state.project;
-      p.shots = fresh;
-      if (!p.story.outfit.trim() && outfit) { p.story.outfit = outfit; ws.outfit.value = outfit; }
-      ws.story.open = false;
-      renderShots();
+      const made = applyBreakdown(p, result);
+      if (!made) { toast("The part these shots were for was removed."); return; }
+      if (result.video !== state.videoId) { state.videoId = result.video; renderCut(); } else renderScenes();
+      fill(ws.outfit, p.story.outfit);
+      ws.writer.open = false;
       markDirty();
       await save();
-      toast(`${fresh.length} shots written. Edit any prompt, then make stills.`);
+      toast(result.scene ? `${plural(made, "shot")} written. Edit any prompt, then make stills.`
+        : `${plural(result.scenes.length, "scene")} with ${plural(made, "shot")} written. Edit anything, then make stills.`);
       return;
     }
     try {
       const other = await api("GET", "/api/projects/" + job.project);
-      await api("PUT", "/api/projects/" + job.project, {
-        story: { outfit: other.story.outfit || outfit }, shots: fresh.map((s) => ({ id: s.id, prompt: s.prompt })),
-      });
+      if (!applyBreakdown(other, result)) return;
+      await api("PUT", "/api/projects/" + job.project, editable(other));
       toast(`Shots written for "${other.title}".`);
       loadProjects();
     } catch (error) { toast(error.message, "error"); }
@@ -656,11 +1011,11 @@
     if (state.project && job.project === state.project.id) {
       try {
         mergeServer(state.project, await api("GET", "/api/projects/" + job.project));
-        updateAllCards();
+        updateAll();
       } catch { /* the next poll will try again */ }
     }
     loadProjects();
-    if (job.kind === "export" && job.result) toast("Your movie is ready.", "info", { href: media(job.result.file), label: "Download" });
+    if (job.kind === "export" && job.result) toast("Your cut is ready.", "info", { href: media(job.result.file), label: "Download" });
     else toast(`${job.label} is ready.`);
   }
 
@@ -672,7 +1027,7 @@
       if (!initial) onJobFinished(job);
     }
     renderTray();
-    updateAllCards();
+    updateAll();
   }
 
   async function pollLoop() {
@@ -707,9 +1062,9 @@
       setWithClock(message, failed ? job.error : job.message, job);
       const item = el("li", { class: "job" }, top, message);
       if (isActive(job) && job.progress != null) {
-        const fill = el("span", { class: "bar-fill" });
-        fill.style.setProperty("--p", job.progress + "%");
-        item.append(el("span", { class: "bar" }, fill));
+        const fillBar = el("span", { class: "bar-fill" });
+        fillBar.style.setProperty("--p", job.progress + "%");
+        item.append(el("span", { class: "bar" }, fillBar));
       }
       list.append(item);
     }
@@ -729,7 +1084,7 @@
       const project = await api("POST", "/api/projects", { title: $("#newName").value, ratio: $("#newRatio").value });
       await loadProjects();
       await openProject(project.id);
-      if (ws) ws.idea.focus();
+      if (ws) ws.character.focus();
     } catch (error) { toast(error.message, "error"); }
   }
 
@@ -751,7 +1106,9 @@
     } catch (error) { toast(error.message, "error"); }
   }
 
-  async function openRefDialog() {
+  async function openRefDialog(target) {
+    state.refTarget = target;
+    $("#refTitle").textContent = target.label === "place" ? "Add a place reference" : "Add a cast reference";
     const dialog = $("#refDialog");
     dialog.showModal();
     const grid = $("#refGrid");
@@ -772,14 +1129,17 @@
   }
 
   function setReference(path) {
-    const refs = state.project.references;
+    const target = state.refTarget || castTarget();
+    const refs = target.list();
     if (refs.some((r) => r.file === path)) { toast("That photo is already a reference."); return; }
     if (refs.length >= MAX_REFERENCES) { toast(`Up to ${MAX_REFERENCES} reference photos.`, "error"); return; }
-    refs.push({ file: path, role: refs.length ? "outfit" : "face" });
-    updateReference();
+    const role = target.label === "place" ? "place" : refs.length ? "outfit" : "face";
+    refs.push({ file: path, role });
+    target.after();
     markDirty();
     $("#refDialog").close();
-    toast("Reference photo added. Choose what it is for in the list.");
+    toast(target.room() <= 0 ? "Added, but the cast already uses all 5 photos, so it is not sent yet."
+      : "Reference photo added. Choose what it is for in the list.");
   }
 
   async function uploadReference(file) {
@@ -807,7 +1167,8 @@
     download.setAttribute("download", item.name);
     const useRef = $("#useRef");
     useRef.hidden = !(state.project && /\.(png|jpe?g)$/i.test(item.path));
-    useRef.onclick = () => { $("#viewer").close(); setReference(item.path); };
+    useRef.textContent = "Add to cast references";
+    useRef.onclick = () => { $("#viewer").close(); state.refTarget = castTarget(); setReference(item.path); };
     $("#viewer").showModal();
   }
 
@@ -850,8 +1211,8 @@
     if (!state.status.has_key) key.append(" Add ", el("code", {}, "AGNES_API_KEY=sk-..."), " to the .env file one folder above this project.");
     $("#folderLine").textContent = "Your work is saved in: " + (state.status.output || "the output folder");
     $("#ffmpegLine").textContent = state.status.ffmpeg
-      ? "ffmpeg found: “Export movie” can join your clips."
-      : "ffmpeg not found: install it to enable “Export movie”.";
+      ? "ffmpeg found: “Export cut” can join your takes."
+      : "ffmpeg not found: install it to enable “Export cut”.";
   }
 
   function showView(name) {
@@ -862,6 +1223,7 @@
     });
     if (name === "library") loadLibrary();
     if (name === "settings") { loadStatus().then(renderSettings); }
+    if (name === "studio") updateAll();
   }
 
   // ---------- start ----------

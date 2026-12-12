@@ -25,6 +25,7 @@ mimetypes.add_type("text/javascript", ".js")
 
 ID = r"([a-z0-9-]{1,60})"
 SHOT = r"(s[0-9a-z]{1,12})"
+VIDEO = r"(v[0-9a-z]{1,12})"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -210,7 +211,8 @@ def delete_project(h, pid, query):
 
 def write_shots(h, pid, query):
     body = h.read_json()
-    job = h.studio.start_write(pid, body.get("idea"), body.get("character"), body.get("outfit"), body.get("count", 4))
+    job = h.studio.start_write(pid, body.get("video"), body.get("scene"), body.get("idea"),
+                               body.get("scenes", 1), body.get("shots", 4))
     h.send_json(202, job.public())
 
 
@@ -223,8 +225,9 @@ def make_video(h, pid, sid, query):
     h.send_json(202, h.studio.start_video(pid, sid, h.read_json().get("mode", "keyframe")).public())
 
 
-def choose_still(h, pid, sid, query):
-    h.send_json(200, h.studio.choose_still(pid, sid, h.read_json().get("index")))
+def choose(h, pid, sid, query):
+    body = h.read_json()
+    h.send_json(200, h.studio.choose(pid, sid, body.get("kind", "still"), body.get("index")))
 
 
 def remove_media(h, pid, sid, query):
@@ -232,9 +235,9 @@ def remove_media(h, pid, sid, query):
     h.send_json(200, h.studio.remove_media(pid, sid, body.get("kind"), body.get("index")))
 
 
-def export_movie(h, pid, query):
+def export_movie(h, pid, vid, query):
     h.read_body(MAX_JSON)
-    h.send_json(202, h.studio.start_export(pid).public())
+    h.send_json(202, h.studio.start_export(pid, vid).public())
 
 
 def open_folder(h, pid, query):
@@ -278,9 +281,9 @@ ROUTES = [
     ("POST", rf"/api/projects/{ID}/write", write_shots),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/still", make_still),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/video", make_video),
-    ("POST", rf"/api/projects/{ID}/shots/{SHOT}/choose", choose_still),
+    ("POST", rf"/api/projects/{ID}/shots/{SHOT}/choose", choose),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/remove", remove_media),
-    ("POST", rf"/api/projects/{ID}/export", export_movie),
+    ("POST", rf"/api/projects/{ID}/videos/{VIDEO}/export", export_movie),
     ("POST", rf"/api/projects/{ID}/open-folder", open_folder),
     ("GET", r"/api/jobs", list_jobs),
     ("POST", r"/api/jobs/([0-9a-f]{10})/cancel", cancel_job),
