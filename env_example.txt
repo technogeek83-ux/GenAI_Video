@@ -1,3 +1,4 @@
-# Copy this line into the .env file in the parent folder (C:\workspace\.env)
-# and replace the value with your real Agnes AI API key. Never commit the real key.
+# You normally don't need this file: start_studio.bat asks for your key on the first run.
+# To set it by hand, create a file named .env in this folder (next to start_studio.bat)
+# containing the line below with your real Agnes AI API key. Git never uploads .env.
 AGNES_API_KEY=sk-*

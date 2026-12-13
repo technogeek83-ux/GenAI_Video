@@ -1224,7 +1224,7 @@
     key.replaceChildren(state.status.has_key
       ? el("span", { class: "chip ok" }, "API key found")
       : el("span", { class: "chip bad" }, "No API key"));
-    if (!state.status.has_key) key.append(" Add ", el("code", {}, "AGNES_API_KEY=sk-..."), " to the .env file one folder above this project.");
+    if (!state.status.has_key) key.append(" Add ", el("code", {}, "AGNES_API_KEY=sk-..."), " to the .env file in the project folder, or restart the studio with start_studio.bat and paste it when asked.");
     $("#folderLine").textContent = "Your work is saved in: " + (state.status.output || "the output folder");
     $("#ffmpegLine").textContent = state.status.ffmpeg
       ? "ffmpeg found: “Export cut” can join your takes."

@@ -1,6 +1,6 @@
 """Send one small request to Agnes AI to confirm the API key works.
 
-Reads AGNES_API_KEY from the .env file in the parent folder of this project.
+Reads AGNES_API_KEY the same way the studio does: .env in this project, then the folder above.
 Uses only the Python standard library.
 """
 

@@ -2,25 +2,35 @@
 
 Make short videos with Agnes AI's free models, from a browser window on your own PC.
 
+## Set up (once)
+
+You need Windows (with Microsoft Edge, which comes with it) and Python 3.9 or newer. The project
+uses only Python's standard library, so there are no packages to install.
+
+1. Clone or download this repository.
+2. Double-click `start_studio.bat`. On the first run it installs Python 3.13 (for your user only)
+   and [ffmpeg](https://ffmpeg.org) (for *Export cut*) with winget if they are missing; winget shows its terms in the window, so
+   answer them there. Then it asks for your Agnes API key (from https://apihub.agnes-ai.com). The key
+   is saved in `.env` in this folder, which git never uploads.
+
+If winget cannot install Python, install it yourself from https://www.python.org/downloads/ (tick
+*Add python.exe to PATH*) and double-click `start_studio.bat` again.
+
+The key is read from `.env` in this folder, then `.env` in the folder above (older setups), then
+the `AGNES_API_KEY` environment variable. `env_example.txt` shows the format. It stays on the
+server side and is never sent to the browser.
+
 ## Start
 
-Double-click `start_studio.bat` (or run `python video_studio.py`). The studio opens in its own
-app window (Microsoft Edge or Chrome in app mode: no tabs or address bar), at
-http://127.0.0.1:8765. Keep the black window open while you work; closing it stops the studio.
-Starting it again while it runs just opens another window onto the same studio.
-Add `--tab` to open a normal browser tab instead.
+Double-click `start_studio.bat`. The studio opens in its own Microsoft Edge app window (no
+tabs or address bar), at http://127.0.0.1:8765. Keep the black window
+open while you work; closing it stops the studio. Starting it again while it runs just opens
+another window onto the same studio. From a terminal: `python video_studio.py`
+(add `--tab` for a normal browser tab).
 
-To install it like an app, with a Start menu entry: in Edge open *Apps → Install this site as
-an app*, or in Chrome *Cast, save and share → Install page as app*. The installed app is a
+To install it like an app, with a Start menu entry: in Edge open *⋯ → Apps → Install this site
+as an app*. The installed app is a
 window onto the studio, so start the studio first (the `.bat`); it looks for port 8765.
-
-Your API key goes in `C:\workspace\.env` (one folder above this project):
-
-```
-AGNES_API_KEY=sk-...
-```
-
-`env_example.txt` shows the format. The key stays on the server side and is never sent to the browser.
 
 ## How it works
 

@@ -4,11 +4,12 @@
     python video_studio.py --tab         opens it in a normal browser tab instead
     python video_studio.py --port 9000 --no-browser
 
-The app window is Microsoft Edge (or Chrome) in app mode: no tabs or address bar, its own
+The app window is Microsoft Edge in app mode: no tabs or address bar, its own
 taskbar icon. If the studio is already running, this just opens another window onto it.
 """
 
 import argparse
+import getpass
 import http.client
 import json
 import os
@@ -18,6 +19,7 @@ import sys
 import webbrowser
 from pathlib import Path
 
+from agnes import ConfigError, load_api_key, save_api_key
 from studio.app import Studio
 from studio.server import make_server
 from studio.store import Store
@@ -25,24 +27,21 @@ from studio.store import Store
 ALREADY_RUNNING = 3  # exit code start_studio.bat uses to close its window straight away
 
 
-def find_app_browser():
-    """Path to Edge or Chrome, which can open a page as an app window, or None."""
-    for name in ("msedge", "chrome"):
-        found = shutil.which(name)
-        if found:
-            return found
-    bases = [os.environ.get(v) for v in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")]
-    for base in filter(None, bases):
-        for rel in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
-            path = Path(base) / rel
-            if path.is_file():
-                return str(path)
+def find_edge():
+    """Path to Microsoft Edge, which comes with Windows and can open a page as an app window."""
+    found = shutil.which("msedge")
+    if found:
+        return found
+    for base in filter(None, (os.environ.get(v) for v in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"))):
+        path = Path(base) / r"Microsoft\Edge\Application\msedge.exe"
+        if path.is_file():
+            return str(path)
     return None
 
 
 def open_window(url, tab=False):
-    """Open the studio as an app window, else (or with tab=True) in the default browser."""
-    browser = None if tab else find_app_browser()
+    """Open the studio as an Edge app window, or with tab=True in the default browser."""
+    browser = None if tab else find_edge()
     if browser:
         try:
             subprocess.Popen([browser, f"--app={url}", "--window-size=1440,920"],
@@ -66,6 +65,29 @@ def running_studio(port):
         return False
 
 
+def ask_for_key():
+    """First start after cloning: ask for the Agnes API key once and save it in the project's .env."""
+    try:
+        load_api_key()
+        return
+    except ConfigError:
+        pass
+    if not sys.stdin or not sys.stdin.isatty():
+        return  # not started from a console; the studio's Settings page explains what to do
+    print("No Agnes API key yet. Get one at https://apihub.agnes-ai.com, then paste it here.")
+    print("(Typing is hidden. Press Enter to skip; the studio still opens, but can't make anything.)")
+    while True:
+        key = getpass.getpass("Agnes API key: ").strip()
+        if not key:
+            print("Skipped. Paste it next time, or put AGNES_API_KEY=... in the .env file in this folder.")
+            return
+        try:
+            print(f"Saved in {save_api_key(key)} (git never uploads this file).")
+            return
+        except ConfigError as error:
+            print(f"{error}. Please try again.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Video Studio for the free Agnes models.")
     parser.add_argument("--port", type=int, default=8765)
@@ -81,6 +103,9 @@ def main():
             print("Opened another window onto it.")
         sys.exit(ALREADY_RUNNING)
 
+    ask_for_key()
+    if not shutil.which("ffmpeg"):
+        print("ffmpeg was not found, so 'Export cut' is off. start_studio.bat installs it (winget install Gyan.FFmpeg).")
     studio = Studio(Store())
     try:
         server = make_server(studio, args.port)

@@ -6,6 +6,7 @@ Nothing is sent to Agnes and nothing is billed:
 """
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -13,10 +14,11 @@ import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # for the agnes package
 
-from agnes import Agnes, AgnesError, VideoFailed, parse_shot_reply
+from agnes import Agnes, AgnesError, ConfigError, VideoFailed, config, parse_shot_reply
 from agnes.client import MAX_POLL_ERRORS
 
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2000
@@ -241,6 +243,47 @@ class ClientTest(unittest.TestCase):
         reply = "**OUTFIT:** red coat.\n\n1) First\n2. Second\n- Third\n# Notes\n```\nFourth"
         self.assertEqual(parse_shot_reply(reply), ("red coat", ["First", "Second", "Third", "Fourth"]))
         self.assertEqual(parse_shot_reply(reply, 2)[1], ["First", "Second"])
+
+
+class KeyTest(unittest.TestCase):
+    """Where the API key is found and saved, using a temporary folder instead of the real .env files."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.own, self.parent = root / "project" / ".env", root / ".env"
+        self.own.parent.mkdir()
+        self.patches = [mock.patch.object(config, "ENV_FILE", self.own),
+                        mock.patch.object(config, "ENV_FILES", [self.own, self.parent]),
+                        mock.patch.dict("os.environ", {}, clear=False)]
+        for patch in self.patches:
+            patch.start()
+        os.environ.pop("AGNES_API_KEY", None)
+
+    def tearDown(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.tmp.cleanup()
+
+    def test_the_project_file_wins_then_the_parent_then_the_environment(self):
+        with self.assertRaises(ConfigError):
+            config.load_api_key()
+        os.environ["AGNES_API_KEY"] = "from-env"
+        self.assertEqual(config.load_api_key(), "from-env")
+        self.parent.write_text('export AGNES_API_KEY="from-parent"\n', encoding="utf-8")
+        self.assertEqual(config.load_api_key(), "from-parent")
+        self.own.write_text("AGNES_API_KEY=\n", encoding="utf-8")  # empty: keep looking
+        self.assertEqual(config.load_api_key(), "from-parent")
+        self.own.write_text("\ufeffAGNES_API_KEY=from-project\n", encoding="utf-8")
+        self.assertEqual(config.load_api_key(), "from-project")
+
+    def test_saving_replaces_only_the_key_line(self):
+        self.own.write_text("OTHER=1\nAGNES_API_KEY=old\n", encoding="utf-8")
+        self.assertEqual(config.save_api_key("  'sk-new'  "), self.own)
+        self.assertEqual(self.own.read_text(encoding="utf-8"), "OTHER=1\nAGNES_API_KEY=sk-new\n")
+        for bad in ("", "   ", "sk new"):
+            with self.assertRaises(ConfigError):
+                config.save_api_key(bad)
 
 
 if __name__ == "__main__":
