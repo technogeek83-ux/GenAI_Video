@@ -10,7 +10,7 @@ from . import export
 from .errors import Cancelled, Invalid, JobError, NotFound
 from .jobs import JobManager
 from .store import (FRAMING_WORDS, FRAMINGS, MOVEMENT_WORDS, MOVEMENTS, camera_key, chosen_take, compose_prompt,
-                    iter_shots, locate, now, reference_note, reference_phrases, shot_number, shot_references,
+                    iter_shots, locate, now, project_stills, reference_note, reference_phrases, shot_number, shot_references,
                     shot_seconds, video_of, VIDEO_MODES)
 
 QUEUE_WAIT_MINUTES = 60
@@ -112,18 +112,20 @@ class Studio:
 
     # ---- quick edits ----------------------------------------------------------
 
-    def choose(self, pid, sid, kind, index):
-        """Pick the still a shot starts on ("still"), the one it ends on ("end", index None clears
-        it), or the take that goes into the cut ("video")."""
+    def choose(self, pid, sid, kind, index=None, file=None):
+        """Pick the shot's own still ("still"), the take that goes into the cut ("video"), or the
+        start or end frame of its videos ("start_frame", "end_frame"): any still in the project,
+        by file; file None clears it."""
         def change(project):
             shot = locate(project, sid)[2]
             if not shot:
                 raise NotFound("shot not found")
-            if kind == "end" and index is None:
-                shot["end"] = None
+            if kind in ("start_frame", "end_frame"):
+                if file is not None and not (isinstance(file, str) and file in project_stills(project)):
+                    raise Invalid("That still is not in this project")
+                shot[kind] = file
                 return
-            key, field = {"still": ("stills", "chosen"), "end": ("stills", "end"),
-                          "video": ("videos", "take")}.get(kind, (None, None))
+            key, field = {"still": ("stills", "chosen"), "video": ("videos", "take")}.get(kind, (None, None))
             if not key or not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(shot[key]):
                 raise Invalid("no such version")
             shot[field] = index
@@ -145,9 +147,6 @@ class Studio:
                 shot[field] = (len(shot[key]) - 1 if shot[key] else None) if key == "stills" else None
             elif picked is not None and picked > index:
                 shot[field] = picked - 1
-            if key == "stills":  # the end still follows, or goes if it was the one removed
-                end = shot["end"]
-                shot["end"] = None if end == index else (end - 1 if end is not None and end > index else end)
 
         return self.view(self.store.mutate(pid, change))
 
@@ -284,12 +283,25 @@ class Studio:
                 raise JobError(str(error)) from None
         return wrapped
 
-    def _still_file(self, shot, field):
-        """The local file of the shot's start ("chosen") or end still, as a data: URI, or None."""
-        index = shot[field]
-        if index is None or not 0 <= index < len(shot["stills"]):
-            return None
-        return self._local(shot["stills"][index]["file"])
+    @staticmethod
+    def _own_still(shot):
+        """The file of the shot's own chosen still, or None."""
+        index = shot["chosen"]
+        return shot["stills"][index]["file"] if index is not None and 0 <= index < len(shot["stills"]) else None
+
+    def frame_files(self, shot, mode):
+        """(start file, end file) a video in this mode would use: the start frame, or else the
+        shot's own still; the end frame. None where the mode uses no such frame."""
+        start = (shot["start_frame"] or self._own_still(shot)) if mode in ("start", "start_end") else None
+        end = shot["end_frame"] if mode in ("end", "start_end") else None
+        return start, end
+
+    def _frame(self, file, which):
+        """A frame's file as a data: URI, refusing one whose file has gone."""
+        try:
+            return data_uri(self.store.resolve_media(file))
+        except (Invalid, OSError):
+            raise Invalid(f"The {which} frame's file is gone; pick another still.") from None
 
     def _local(self, file):
         """A project file as a data: URI. Agnes takes these anywhere it takes a link, and a
@@ -303,16 +315,17 @@ class Studio:
         """(start_video keyword arguments, prompt prefix naming the pictures and sounds, note for the
         job). Raises Invalid with a reason the user can act on when an input is missing."""
         if mode in ("start", "end", "start_end"):
-            start = self._still_file(shot, "chosen") if mode != "end" else None
-            end = self._still_file(shot, "end") if mode != "start" else None
+            start, end = self.frame_files(shot, mode)
             if mode != "end" and not start:
-                raise Invalid("Make a still first, then animate it.")
+                raise Invalid("Make a still or pick a start frame first, then animate it.")
             if mode != "start" and not end:
-                raise Invalid("Choose an end still first: open a still and pick \"Set as end\".")
-            return {"first_frame": start, "last_frame": end}, "", ""
+                raise Invalid("Pick an end frame first, from the shot's Frames list.")
+            return {"first_frame": start and self._frame(start, "start"),
+                    "last_frame": end and self._frame(end, "end")}, "", ""
         if mode == "reference":
             images, phrases = [], []
-            own = self._still_file(shot, "chosen")
+            own = self._own_still(shot)
+            own = own and self._local(own)
             if own:
                 images.append(own)
                 phrases.append("<Picture 1> is this shot's own picture")
@@ -351,8 +364,10 @@ class Studio:
                 video_id, kind, seconds = pending["video_id"], pending["mode"], pending["seconds"]
                 seed = pending.get("seed")
                 kind = "start" if kind == "keyframe" else kind
+                frames = (pending.get("start_frame"), pending.get("end_frame"))
             else:
                 seconds, seed, kind = shot_seconds(video, shot), shot["seed"], mode
+                frames = self.frame_files(shot, mode)
                 try:
                     inputs, prefix, note = self.video_inputs(project, scene, shot, mode)
                 except Invalid as error:  # something changed since the job was queued
@@ -364,7 +379,7 @@ class Studio:
                 video_id = agnes.start_video(prompt, seconds=seconds, ratio=video["ratio"], seed=seed,
                                              wait_minutes=QUEUE_WAIT_MINUTES, **inputs)
                 self._set_pending(pid, sid, {"video_id": video_id, "mode": kind, "seconds": seconds, "seed": seed,
-                                             "since": now()})
+                                             "start_frame": frames[0], "end_frame": frames[1], "since": now()})
 
             def on_status(status, progress, elapsed):  # the browser counts the time itself
                 job.say(f"Agnes is making the video: {status}" + (f" {progress}%" if progress is not None else ""), progress)
@@ -391,7 +406,8 @@ class Studio:
             def add(project):
                 target = locate(project, sid)[2]
                 if target:
-                    target["videos"].append({"file": rel, "at": now(), "mode": kind, "seconds": seconds, "seed": seed})
+                    target["videos"].append({"file": rel, "at": now(), "mode": kind, "seconds": seconds, "seed": seed,
+                                              "start_frame": frames[0], "end_frame": frames[1]})
                     target["pending"] = None
 
             self.store.mutate(pid, add)

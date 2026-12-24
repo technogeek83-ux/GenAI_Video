@@ -232,7 +232,7 @@ def make_video(h, pid, sid, query):
 
 def choose(h, pid, sid, query):
     body = h.read_json()
-    h.send_json(200, h.studio.choose(pid, sid, body.get("kind", "still"), body.get("index")))
+    h.send_json(200, h.studio.choose(pid, sid, body.get("kind", "still"), body.get("index"), body.get("file")))
 
 
 def remove_media(h, pid, sid, query):

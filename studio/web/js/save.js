@@ -42,7 +42,7 @@ function mergeServer(local, server) {
   const fresh = new Map(allShots(server).map((s) => [s.id, s]));
   for (const shot of allShots(local)) {
     const s = fresh.get(shot.id);
-    if (s) Object.assign(shot, { stills: s.stills, chosen: s.chosen, end: s.end, videos: s.videos, take: s.take, pending: s.pending, full_prompt: s.full_prompt, motion_prompt: s.motion_prompt });
+    if (s) Object.assign(shot, { stills: s.stills, chosen: s.chosen, start_frame: s.start_frame, end_frame: s.end_frame, videos: s.videos, take: s.take, pending: s.pending, full_prompt: s.full_prompt, motion_prompt: s.motion_prompt });
   }
 }
 

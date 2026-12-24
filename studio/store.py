@@ -110,7 +110,7 @@ def new_id(prefix):
 
 def new_shot(shot_id, prompt="", framing="", movement=""):
     return {"id": shot_id, "prompt": prompt, "framing": framing, "movement": movement, "seconds": None,
-            "stills": [], "chosen": None, "end": None, "seed": None, "mode": "start",
+            "stills": [], "chosen": None, "start_frame": None, "end_frame": None, "seed": None, "mode": "start",
             "videos": [], "take": None, "pending": None}
 
 
@@ -139,6 +139,15 @@ def seconds_value(value, field="length", allow_none=False):
 
 
 # ---- walking the tree --------------------------------------------------------------
+
+
+def project_stills(project):
+    """Every still on every shot of the project: {file: (shot id, index)}, in tree order."""
+    found = {}
+    for _, _, shot in iter_shots(project):
+        for index, still in enumerate(shot["stills"]):
+            found.setdefault(still["file"], (shot["id"], index))
+    return found
 
 
 def iter_shots(project):
@@ -333,6 +342,11 @@ class Store:
                 for field, default in (("heading", ""), ("setting", ""), ("outfit", ""), ("references", []), ("shots", [])):
                     scene.setdefault(field, default)
                 for shot in scene["shots"]:
+                    end = shot.pop("end", None)  # older projects: an index into the shot's own stills
+                    stills = shot.get("stills", [])
+                    if (isinstance(end, int) and not isinstance(end, bool) and 0 <= end < len(stills)
+                            and not shot.get("end_frame")):
+                        shot["end_frame"] = stills[end]["file"]
                     for field, default in new_shot("").items():
                         shot.setdefault(field, default if not isinstance(default, list) else [])
         project["id"] = folder.name

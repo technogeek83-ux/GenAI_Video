@@ -49,7 +49,7 @@ camera move (videos only), look, then the wardrobe, worded so the outfit stays t
 1. **Bible**: describe who is in it, what they wear and the look; add cast photos if you have them.
 2. **Write with AI**: describe the video's idea. The text model breaks it into scenes and shots, with framing and camera moves. *Write shots* on a scene rewrites just that scene.
 3. **Stills**: *Make still* for a shot, *Make stills* for a scene, or *Make all stills*. Make as many versions as you like and pick one.
-4. **Animate**: *Make video* turns a shot into a take. Its menu picks how: from the start still (marked S), from a start to an end still (E), ending on a still, from reference photos and sounds, or from the text alone; the line under it says exactly what is sent. A seed repeats a look. Make several takes and choose *Use this take in the cut*.
+4. **Animate**: *Make video* turns a shot into a take. Its menu picks how: from a start frame (marked S), from a start to an end frame (E), ending on a frame, from reference photos and sounds, or from the text alone; the line under it says exactly what is sent. The start and end frames can be any still in the project: open *Frames* on the shot and pick one from the tree (without a pick, a video starts on the shot's own still). A seed repeats a look. Make several takes and choose *Use this take in the cut*.
 5. **Timeline**: the strip above the scenes shows every shot by length: green has a take, purple a still, amber is being made.
 6. **Export cut** (needs ffmpeg): joins the chosen take of every shot, in scene order, into `export\<video>-<time>.mp4`.
 7. **Library**: everything under `output\`, with preview and download.

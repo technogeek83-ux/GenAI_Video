@@ -23,7 +23,7 @@ ALLOWED = {  # everything that may sit at the top of the project, and why
     "agnes", "cli", "studio",  # code: python -m cli ..., python -m studio
     "setup", "docs", "test", "input", "output",  # the rest
 }
-IGNORED = {"__pycache__", ".git", ".gitignore", ".claude", ".venv", ".env"}
+IGNORED = {"__pycache__", ".git", ".gitignore", ".claude", ".superpowers", ".venv", ".env"}
 KEEP = ".gitkeep"  # an empty file that keeps an empty folder in git
 
 

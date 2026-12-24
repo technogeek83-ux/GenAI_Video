@@ -4,30 +4,30 @@ import { markDirty, mergeServer, flushSave } from "./save.js";
 import { castTarget, shotRefs, setReference } from "./refs.js";
 import { ws, options, renderScenes, updateAll } from "./board.js";
 import { startJob } from "./jobs.js";
+import { startFile, frameLabel, renderFrames } from "./frames.js";
 
 const jobPath = (id, action) => `/api/projects/${state.project.id}/shots/${id}/${action}`;
 
 const startIndex = (shot) => (shot.stills.length ? (shot.chosen != null && shot.chosen < shot.stills.length ? shot.chosen : shot.stills.length - 1) : null);
 
-const endIndex = (shot) => (shot.end != null && shot.end < shot.stills.length ? shot.end : null);
-
 // Can this mode run for this shot, and what would it send? The server checks again; this is
 // so the menu and the "Sends" line tell the truth before anything is queued.
 
 function modeInfo(scene, shot, mode) {
-  const start = startIndex(shot), end = endIndex(shot);
+  const first = startFile(shot), last = shot.end_frame;
+  const label = (file) => frameLabel(state.project, file, shot.id);
   if (mode === "start") {
-    return start == null ? { ok: false, why: "make a still first" } : { ok: true, sends: `still ${start + 1} as the first frame` };
+    return !first ? { ok: false, why: "make a still or pick a start frame" } : { ok: true, sends: `${label(first)} as the first frame` };
   }
   if (mode === "end") {
-    return end == null ? { ok: false, why: "choose an end still" } : { ok: true, sends: `still ${end + 1} as the last frame` };
+    return !last ? { ok: false, why: "pick an end frame" } : { ok: true, sends: `${label(last)} as the last frame` };
   }
   if (mode === "start_end") {
-    if (start == null || end == null) return { ok: false, why: "needs a start and an end still" };
-    return { ok: true, sends: `still ${start + 1} as the first frame and still ${end + 1} as the last` };
+    if (!first || !last) return { ok: false, why: "needs a start and an end frame" };
+    return { ok: true, sends: `${label(first)} as the first frame and ${label(last)} as the last` };
   }
   if (mode === "reference") {
-    const own = start != null ? 1 : 0;
+    const own = startIndex(shot) != null ? 1 : 0;
     const photos = shotRefs(scene, false), sounds = shotRefs(scene, true);
     const usedPhotos = Math.min(photos.length, MAX_PHOTOS - own), usedSounds = Math.min(sounds.length, MAX_SOUNDS);
     if (!own && !usedPhotos && !usedSounds) return { ok: false, why: "add a still, a photo or a sound" };
@@ -82,7 +82,7 @@ function makeCard(id) {
     shotOf(id).seed = seed;
     markDirty();
   });
-  q(".end-still").addEventListener("change", (event) => choose(id, "end", event.target.value === "" ? null : Number(event.target.value)));
+  q(".frames").addEventListener("toggle", () => renderFrames(q(".frames"), id, shotOf(id)));
   q(".check-again").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "resume" }, id));
   q(".tab-still").addEventListener("click", () => { view.show = "still"; updateAll(); });
   q(".tab-video").addEventListener("click", () => { view.show = "video"; updateAll(); });
@@ -97,7 +97,7 @@ function updateCard(card, scene, shot, sceneIndex, index) {
   const hasStill = shot.stills.length > 0;
   const hasVideo = shot.videos.length > 0;
   const chosen = startIndex(shot);
-  const end = endIndex(shot);
+  const first = startFile(shot);
   const take = takeOf(shot);
 
   // Jump to new results as they arrive, and never show media that is not there.
@@ -161,7 +161,7 @@ function updateCard(card, scene, shot, sceneIndex, index) {
   q(".in-cut").hidden = !(showVideo && view.video === take && shot.videos.length > 1);
 
   // Versions: stills to animate from, and takes for the cut
-  const versionsKey = JSON.stringify([shot.stills.map((s) => s.file), chosen, end, shot.videos.map((x) => x.file), view.video, showVideo, take]);
+  const versionsKey = JSON.stringify([shot.stills.map((s) => s.file), chosen, first, shot.end_frame, shot.videos.map((x) => x.file), view.video, showVideo, take]);
   const versions = q(".versions");
   versions.hidden = !(hasStill || hasVideo);
   if (versions.dataset.key !== versionsKey) {
@@ -172,10 +172,10 @@ function updateCard(card, scene, shot, sceneIndex, index) {
     if (hasStill) {
       stills.append(el("span", { class: "strip-label" }, "Stills"));
       shot.stills.forEach((still, i) => {
-        const badge = (i === chosen ? "S" : "") + (i === end ? "E" : "");
-        const roles = [i === chosen ? "start" : "", i === end ? "end" : ""].filter(Boolean).join(" and ");
+        const badge = (still.file === first ? "S" : "") + (still.file === shot.end_frame ? "E" : "");
+        const roles = [badge.includes("S") ? "start" : "", badge.includes("E") ? "end" : ""].filter(Boolean).join(" and ");
         const thumb = el("button", { class: "thumb", "data-badge": badge || null, "aria-pressed": String(i === chosen && !showVideo),
-          "aria-label": `Start on still ${i + 1}` + (roles ? ` (now the ${roles} still)` : "") }, el("img", { src: media(still.file), alt: "", loading: "lazy" }));
+          "aria-label": `Choose still ${i + 1}` + (roles ? ` (now the ${roles} frame)` : "") }, el("img", { src: media(still.file), alt: "", loading: "lazy" }));
         thumb.addEventListener("click", () => choose(shot.id, "still", i));
         stills.append(thumb);
       });
@@ -183,11 +183,7 @@ function updateCard(card, scene, shot, sceneIndex, index) {
       drop.addEventListener("click", () => removeMedia(shot.id, "still", chosen));
       stills.append(drop);
     }
-    const endRow = q(".end-row"), endSelect = q(".end-still");
-    endRow.hidden = !hasStill;
-    options(endSelect, [["", "None"], ...shot.stills.map((_, i) => [String(i), `Still ${i + 1}`])]);
-    endSelect.value = end == null ? "" : String(end);
-    endSelect.setAttribute("aria-label", `End still for shot ${n}`);
+    renderFrames(q(".frames"), shot.id, shot);
     if (hasVideo) {
       videos.append(el("span", { class: "strip-label" }, "Takes"));
       shot.videos.forEach((clip, i) => {
@@ -299,16 +295,17 @@ async function removeShot(id) {
   markDirty();
 }
 
-async function choose(id, kind, index) {
+async function choose(id, kind, index, file) {
   const shot = shotOf(id);
-  if (kind === "still") { shot.chosen = index; shotView[id].show = "still"; } else if (kind === "end") shot.end = index; else shot.take = index;
+  if (kind === "still") { shot.chosen = index; shotView[id].show = "still"; } else if (kind === "video") shot.take = index; else shot[kind] = file;
   updateAll();
   try {
     await flushSave();
-    mergeServer(state.project, await api("POST", jobPath(id, "choose"), { kind, index }));
+    mergeServer(state.project, await api("POST", jobPath(id, "choose"), { kind, index, file }));
     updateAll();
     if (kind === "video") toast("This take goes into the cut.");
-    if (kind === "end") toast(index == null ? "No end still: videos are free to end anywhere." : `Still ${index + 1} is now the end still.`);
+    if (kind === "end_frame") toast(file == null ? "No end frame: videos are free to end anywhere." : "End frame set.");
+    if (kind === "start_frame") toast(file == null ? "Start frame cleared: videos start on this shot's own still." : "Start frame set.");
   } catch (error) { toast(error.message, "error"); }
 }
 
@@ -338,4 +335,4 @@ function openViewer(item) {
   $("#viewer").showModal();
 }
 
-export { jobPath, startIndex, endIndex, modeInfo, modeFor, makeCard, updateCard, addShot, moveShot, removeShot, choose, removeMedia, openViewer };
+export { jobPath, startIndex, modeInfo, modeFor, makeCard, updateCard, addShot, moveShot, removeShot, choose, removeMedia, openViewer };

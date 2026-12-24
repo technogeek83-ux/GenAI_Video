@@ -62,7 +62,7 @@ const takeOf = (shot) => (shot.videos.length ? (shot.take != null && shot.take <
 
 const emptyShot = (fields = {}) => ({
   id: newId("s"), prompt: "", framing: "", movement: "", seconds: null, seed: null, mode: "start",
-  stills: [], chosen: null, end: null, videos: [], take: null, pending: null, ...fields,
+  stills: [], chosen: null, start_frame: null, end_frame: null, videos: [], take: null, pending: null, ...fields,
 });
 
 const emptyScene = (fields = {}) => ({ id: newId("c"), heading: "", setting: "", outfit: "", references: [], shots: [], ...fields });

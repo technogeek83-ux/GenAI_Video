@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agnes import ConfigError, parse_breakdown, parse_shot_reply as parse_shots
+from agnes import ConfigError, data_uri, parse_breakdown, parse_shot_reply as parse_shots
 from studio import app as studio_app
 from studio.app import Studio
 from studio.errors import Busy
@@ -537,12 +537,45 @@ class StudioTest(unittest.TestCase):
         project = self.new_project("Old shot", shots=1)
 
         def strip(p):
-            for field in ("end", "seed", "mode"):
+            for field in ("start_frame", "end_frame", "seed", "mode"):
                 shots_of(p)[0].pop(field, None)
 
         self.store.save(project["id"], strip(project) or project)
         shot = shots_of(self.store.get(project["id"]))[0]
-        self.assertEqual((shot["end"], shot["seed"], shot["mode"]), (None, None, "start"))
+        self.assertEqual((shot["start_frame"], shot["end_frame"], shot["seed"], shot["mode"]), (None, None, None, "start"))
+
+    def stills_on(self, pid, sid, count):
+        for _ in range(count):
+            self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/still")[1])
+        shot = next(s for s in shots_of(self.store.get(pid)) if s["id"] == sid)
+        return [still["file"] for still in shot["stills"]]
+
+    def test_old_end_index_becomes_end_frame(self):
+        project = self.new_project("Old end", shots=2)
+        pid = project["id"]
+        f0, f1 = self.stills_on(pid, "s1a", 2)
+        self.stills_on(pid, "s2a", 1)
+        old = self.store.get(pid)
+        first, second = shots_of(old)
+        for shot, end in ((first, 1), (second, 7)):
+            shot.pop("start_frame"), shot.pop("end_frame")
+            shot["end"] = end
+        self.store.save(pid, old)
+        first, second = shots_of(self.call("GET", f"/api/projects/{pid}")[1])
+        self.assertEqual((first["end_frame"], first["start_frame"]), (f1, None))
+        self.assertIsNone(second["end_frame"])  # index 7 pointed at nothing
+        self.assertNotIn("end", first)
+
+    def test_saving_text_keeps_the_frames(self):
+        project = self.new_project("Keep", shots=1)
+        pid = project["id"]
+        f0, f1 = self.stills_on(pid, "s1a", 2)
+        stored = self.store.get(pid)
+        shots_of(stored)[0].update(start_frame=f1, end_frame=f0)
+        self.store.save(pid, stored)
+        saved = self.put_tree(self.call("GET", f"/api/projects/{pid}")[1],
+                              lambda videos: videos[0]["scenes"][0]["shots"][0].update(prompt="new words", start_frame=None))
+        self.assertEqual((shots_of(saved)[0]["start_frame"], shots_of(saved)[0]["end_frame"]), (f1, f0))
 
     def test_seed_and_mode_are_editable(self):
         project = self.new_project("Seed", shots=1)
@@ -582,22 +615,6 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(done["state"], "done", done)
         self.assertNotIn("image", self.bodies("/v1/images/generations")[0]["extra_body"])
 
-    def test_end_still_is_chosen_and_follows_removals(self):
-        project = self.new_project("End", shots=1)
-        pid, url = project["id"], f"/api/projects/{project['id']}/shots/s1a"
-        for _ in range(3):
-            self.wait_job(self.call("POST", f"{url}/still")[1])
-        self.assertEqual(self.call("POST", f"{url}/choose", {"kind": "end", "index": 9})[0], 400)
-        shot = shots_of(self.call("POST", f"{url}/choose", {"kind": "end", "index": 2})[1])[0]
-        self.assertEqual(shot["end"], 2)
-        shot = shots_of(self.call("POST", f"{url}/remove", {"kind": "still", "index": 0})[1])[0]
-        self.assertEqual(shot["end"], 1)
-        shot = shots_of(self.call("POST", f"{url}/remove", {"kind": "still", "index": 1})[1])[0]
-        self.assertIsNone(shot["end"])
-        self.call("POST", f"{url}/choose", {"kind": "end", "index": 0})
-        shot = shots_of(self.call("POST", f"{url}/choose", {"kind": "end", "index": None})[1])[0]
-        self.assertIsNone(shot["end"])
-
     def test_every_video_mode_sends_local_files(self):
         project = self.new_project("Modes", shots=1)
         pid, url = project["id"], f"/api/projects/{project['id']}/shots/s1a"
@@ -605,7 +622,7 @@ class StudioTest(unittest.TestCase):
         for _ in range(2):
             self.wait_job(self.call("POST", f"{url}/still")[1])
         self.call("POST", f"{url}/choose", {"kind": "still", "index": 0})
-        self.call("POST", f"{url}/choose", {"kind": "end", "index": 1})
+        self.call("POST", f"{url}/choose", {"kind": "end_frame", "file": shots_of(self.store.get(pid))[0]["stills"][1]["file"]})
         start = self.video(pid, "s1a", "start")
         self.assertTrue(start["first_frame"].startswith("data:image/png;base64,"))
         self.assertNotIn("last_frame", start)
@@ -621,6 +638,67 @@ class StudioTest(unittest.TestCase):
         takes = shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]["videos"]
         self.assertEqual([(t["mode"], t["seed"]) for t in takes],
                          [("start", 7), ("end", 7), ("start_end", 7), ("text", 7)])
+
+    def choose_frame(self, pid, sid, kind, file):
+        return self.call("POST", f"/api/projects/{pid}/shots/{sid}/choose", {"kind": kind, "file": file})
+
+    def sent(self, file):
+        return data_uri(self.store.resolve_media(file))
+
+    def test_frames_come_from_any_shot(self):
+        pid = self.new_project("Borrow", shots=2)["id"]
+        f_a, f_b = self.stills_on(pid, "s1a", 2)
+        self.stills_on(pid, "s2a", 1)
+        self.assertEqual(self.choose_frame(pid, "s2a", "start_frame", f_a)[0], 200)
+        shot = shots_of(self.choose_frame(pid, "s2a", "end_frame", f_b)[1])[1]
+        self.assertEqual((shot["start_frame"], shot["end_frame"]), (f_a, f_b))
+        both = self.video(pid, "s2a", "start_end")
+        self.assertEqual((both["first_frame"], both["last_frame"]), (self.sent(f_a), self.sent(f_b)))
+        take = shots_of(self.store.get(pid))[1]["videos"][-1]
+        self.assertEqual((take["start_frame"], take["end_frame"]), (f_a, f_b))
+
+    def test_no_start_frame_means_the_chosen_still(self):
+        pid = self.new_project("Own", shots=1)["id"]
+        f0, f1 = self.stills_on(pid, "s1a", 2)
+        self.call("POST", f"/api/projects/{pid}/shots/s1a/choose", {"kind": "still", "index": 0})
+        self.assertEqual(self.video(pid, "s1a", "start")["first_frame"], self.sent(f0))
+        take = shots_of(self.store.get(pid))[0]["videos"][-1]
+        self.assertEqual((take["start_frame"], take["end_frame"]), (f0, None))
+
+    def test_choose_frame_refuses_files_outside_the_project(self):
+        other = self.new_project("Other", shots=1)["id"]
+        theirs = self.stills_on(other, "s1a", 1)[0]
+        pid = self.new_project("Mine", shots=1)["id"]
+        mine = self.stills_on(pid, "s1a", 1)[0]
+        for bad in ("../../agnes/config.py", theirs, mine.replace(".png", "-none.png"), 5, ""):
+            self.assertEqual(self.choose_frame(pid, "s1a", "start_frame", bad)[0], 400, bad)
+        self.assertEqual(self.call("POST", f"/api/projects/{pid}/shots/s1a/choose", {"kind": "end", "index": 0})[0], 400)
+
+    def test_clearing_a_frame(self):
+        pid = self.new_project("Clear", shots=1)["id"]
+        f0 = self.stills_on(pid, "s1a", 1)[0]
+        self.choose_frame(pid, "s1a", "end_frame", f0)
+        self.assertIsNone(shots_of(self.choose_frame(pid, "s1a", "end_frame", None)[1])[0]["end_frame"])
+
+    def test_a_borrowed_frame_outlives_its_still_and_its_shot(self):
+        project = self.new_project("Outlive", shots=2)
+        pid = project["id"]
+        f_a = self.stills_on(pid, "s1a", 1)[0]
+        self.choose_frame(pid, "s2a", "end_frame", f_a)
+        self.call("POST", f"/api/projects/{pid}/shots/s1a/remove", {"kind": "still", "index": 0})
+        self.assertEqual(self.video(pid, "s2a", "end")["last_frame"], self.sent(f_a))
+        current = self.call("GET", f"/api/projects/{pid}")[1]
+        self.put_tree(current, lambda videos: videos[0]["scenes"][0]["shots"].pop(0))
+        self.assertEqual(self.video(pid, "s2a", "end")["last_frame"], self.sent(f_a))
+
+    def test_a_frame_whose_file_is_deleted_is_refused_before_queuing(self):
+        pid = self.new_project("Gone", shots=2)["id"]
+        f_a = self.stills_on(pid, "s1a", 1)[0]
+        self.choose_frame(pid, "s2a", "end_frame", f_a)
+        self.store.resolve_media(f_a).unlink()
+        code, body, _ = self.call("POST", f"/api/projects/{pid}/shots/s2a/video", {"mode": "end"})
+        self.assertEqual(code, 400)
+        self.assertIn("end frame's file is gone", body["error"])
 
     def test_modes_refuse_missing_inputs(self):
         project = self.new_project("Missing", shots=1)
