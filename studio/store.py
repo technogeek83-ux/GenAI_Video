@@ -213,13 +213,14 @@ def reference_note(references, label):
     return "Reference images: " + "; ".join(phrases) + ". " if phrases else ""
 
 
-def shot_references(project, scene):
-    """(references for this shot, how many were left out): the cast first, then the scene's places."""
+def shot_references(project, scene, limit=MAX_REFERENCES):
+    """(references for this shot, how many were left out): the cast first, then the scene's places,
+    at most `limit` of them (a still takes fewer than a video: see FREE_IMAGE_REFS)."""
     combined = []
     for ref in project["references"] + scene["references"]:
         if all(r["file"] != ref["file"] for r in combined):
             combined.append(ref)
-    return combined[:MAX_REFERENCES], max(0, len(combined) - MAX_REFERENCES)
+    return combined[:limit], max(0, len(combined) - limit)
 
 
 def camera_key(words, table):

@@ -3,7 +3,7 @@
 import os
 import shutil
 
-from agnes.client import MAX_VIDEO_IMAGES
+from agnes.client import FREE_IMAGE_REFS, MAX_VIDEO_IMAGES
 from agnes import HOST, Agnes, AgnesError, ConfigError, VideoFailed, data_uri, load_api_key, parse_breakdown
 
 from . import export
@@ -220,7 +220,7 @@ class Studio:
                 raise JobError("That shot was removed.")
             if not shot["prompt"].strip():
                 raise JobError("Write a prompt for this shot first.")
-            refs, left_out = shot_references(project, scene)
+            refs, left_out = shot_references(project, scene, limit=FREE_IMAGE_REFS)
             references = []
             for ref in refs:
                 try:
@@ -228,7 +228,8 @@ class Studio:
                 except Invalid:
                     raise JobError("A reference photo is missing. Remove it or choose another one.") from None
             if left_out:
-                job.say(f"Agnes takes {len(refs)} reference photos; {left_out} of this scene's were left out.")
+                job.say(f"A still uses up to {FREE_IMAGE_REFS} reference photos for free; "
+                        f"{left_out} were left out (the cast comes first, then this scene's places).")
             prompt = reference_note(refs, lambda n: f"image {n}") + compose_prompt(project, scene, shot)
             agnes = self.client(job)
             job.say("Generating the still")

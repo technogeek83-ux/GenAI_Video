@@ -18,11 +18,14 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # for the agnes package
 
-from agnes import Agnes, AgnesError, ConfigError, VideoFailed, config, parse_shot_reply
+from agnes import Agnes, AgnesError, ConfigError, VideoFailed, config, data_uri, parse_shot_reply
 from agnes.client import MAX_POLL_ERRORS
 
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2000
 NO_WAIT = {"sleep": lambda seconds: None}
+# What Agnes's file store answers for a finished video in the first minutes (seen live, 24 Dec 2026).
+NOT_READY = (b"<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchKey</Code>"
+             b"<Message>The specified key does not exist.</Message></Error>")
 
 
 class FakeAgnes(BaseHTTPRequestHandler):
@@ -31,6 +34,7 @@ class FakeAgnes(BaseHTTPRequestHandler):
     create_replies = []  # status codes to answer POST /v1/videos with, one per call; 200 = accept
     poll_replies = []  # JSON bodies (or status codes) for GET /agnesapi, one per call
     download_body = MP4
+    download_bodies = []  # bodies for the next downloads, one per call; then download_body
     chat_replies = []  # status codes (or "odd") for POST /v1/chat/completions, one per call
     seen = []  # (method, path, authorization header, request body)
 
@@ -70,7 +74,8 @@ class FakeAgnes(BaseHTTPRequestHandler):
     def do_GET(self):
         self.seen.append(("GET", self.path, self.headers.get("Authorization"), None))
         if self.path.startswith("/files/"):
-            return self.reply(200, self.download_body, "video/mp4")
+            body = self.download_bodies.pop(0) if self.download_bodies else self.download_body
+            return self.reply(200, body, "video/mp4")
         step = self.poll_replies.pop(0) if self.poll_replies else {"status": "processing"}
         if isinstance(step, int):
             return self.reply(step, {"message": "try later"})
@@ -94,6 +99,7 @@ class ClientTest(unittest.TestCase):
         FakeAgnes.chat_replies = []
         FakeAgnes.poll_replies = []
         FakeAgnes.download_body = MP4
+        FakeAgnes.download_bodies = []
         FakeAgnes.seen = []
 
     def agnes(self, **options):
@@ -127,6 +133,85 @@ class ClientTest(unittest.TestCase):
             Agnes.video_payload("p", 5, "16:9", images=["u"] * 6)
         with self.assertRaisesRegex(AgnesError, "not both"):
             Agnes.video_payload("p", 5, "16:9", first_frame="u", images=["u"])
+
+    def test_last_frame_only_is_keyframe(self):
+        payload = Agnes.video_payload("p", 5, "16:9", last_frame="https://x/end.png")
+        self.assertEqual((payload["mode"], payload["last_frame"]), ("keyframe", "https://x/end.png"))
+        self.assertNotIn("first_frame", payload)
+        self.assertNotIn("aspect_ratio", payload)
+
+    def test_first_and_last_frame(self):
+        payload = Agnes.video_payload("p", 5, "16:9", first_frame="a", last_frame="b")
+        self.assertEqual((payload["mode"], payload["first_frame"], payload["last_frame"]), ("keyframe", "a", "b"))
+
+    def test_audio_only_is_reference(self):
+        payload = Agnes.video_payload("p", 5, "16:9", audios=["data:audio/mpeg;base64,AA"])
+        self.assertEqual((payload["mode"], payload["audios"]), ("reference", ["data:audio/mpeg;base64,AA"]))
+        self.assertNotIn("images", payload)
+        self.assertEqual(payload["aspect_ratio"], "16:9")
+
+    def test_images_and_audios_together(self):
+        payload = Agnes.video_payload("p", 5, "16:9", images=["i"], audios=["a1", "a2", "a3"])
+        self.assertEqual((payload["mode"], payload["images"], payload["audios"]), ("reference", ["i"], ["a1", "a2", "a3"]))
+
+    def test_more_than_three_audios_is_refused(self):
+        with self.assertRaisesRegex(AgnesError, "at most 3"):
+            Agnes.video_payload("p", 5, "16:9", audios=["a"] * 4)
+
+    def test_frames_and_references_never_mix(self):
+        with self.assertRaisesRegex(AgnesError, "not both"):
+            Agnes.video_payload("p", 5, "16:9", last_frame="e", audios=["a"])
+
+    def test_seed_is_sent_and_zero_counts(self):
+        self.assertEqual(Agnes.video_payload("p", 5, "16:9", seed=0)["seed"], 0)
+        self.assertNotIn("seed", Agnes.video_payload("p", 5, "16:9"))
+
+    def test_start_video_sends_every_new_input(self):
+        self.agnes().start_video("p", seconds=5, ratio="16:9", last_frame="e", seed=7)
+        body = [s for s in FakeAgnes.seen if s[1] == "/v1/videos"][0][3]
+        self.assertEqual((body["mode"], body["last_frame"], body["seed"]), ("keyframe", "e", 7))
+
+    def test_data_uri_types(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def made(name, data):
+                path = Path(folder) / name
+                path.write_bytes(data)
+                return data_uri(path).split(";")[0]
+            self.assertEqual(made("a.mp3", b"ID3...."), "data:audio/mpeg")
+            self.assertEqual(made("a.wav", b"RIFF...."), "data:audio/wav")
+            self.assertEqual(made("a.m4a", b"....ftypM4A"), "data:audio/mp4")
+            self.assertEqual(made("a.png", b"\x89PNG...."), "data:image/png")
+            self.assertEqual(made("photo.png", b"\xff\xd8\xff...."), "data:image/jpeg")  # the bytes decide for pictures
+            with self.assertRaisesRegex(AgnesError, "PNG, JPG, MP3, WAV or M4A"):
+                made("a.gif", b"GIF89a")
+
+    def test_image_refuses_more_than_three_references(self):
+        with self.assertRaisesRegex(AgnesError, "at most 3"):
+            self.agnes().image("a kite", references=["data:image/png;base64,AA"] * 4)
+        self.assertEqual(FakeAgnes.seen, [])  # nothing was sent, so nothing was billed
+
+    def test_429_waits_busy_wait_and_503_waits_queue_wait(self):
+        FakeAgnes.create_replies = [429, 503, 200]
+        waits = []
+        agnes = self.agnes(sleep=waits.append, queue_wait=5, busy_wait=65)
+        self.assertEqual(agnes.start_video("p", seconds=5, ratio="16:9"), "vid_1")
+        self.assertEqual(waits, [65, 5])
+
+    def test_download_waits_for_a_not_ready_video(self):
+        FakeAgnes.download_bodies = [NOT_READY, MP4]
+        waits = []
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.agnes(sleep=waits.append, ready_wait=30).download(f"{self.host}/files/v.mp4", "video", Path(folder), "x")
+            self.assertEqual(path.read_bytes(), MP4)
+        self.assertEqual(waits, [30])
+
+    def test_download_gives_up_after_ready_tries(self):
+        FakeAgnes.download_bodies = [NOT_READY] * 20
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(AgnesError, "not ready"):
+                self.agnes(ready_tries=4).download(f"{self.host}/files/v.mp4", "video", Path(folder), "x")
+            self.assertEqual(list(Path(folder).iterdir()), [])
+        self.assertEqual(len([s for s in FakeAgnes.seen if s[1].startswith("/files/")]), 4)
 
     def test_full_run_saves_an_mp4(self):
         FakeAgnes.poll_replies = [{"status": "queued"}, {"status": "processing", "progress": 40}, self.done()]

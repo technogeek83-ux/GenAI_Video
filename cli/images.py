@@ -12,7 +12,8 @@ To keep the same person across images, pass a reference picture:
 
     python batch_images.py --ref face.png input\\prompts\\sportswear.txt
 
-Use --ref several times to give several references (a face, an outfit...).
+Use --ref up to 3 times to give several references (a face, an outfit...). Agnes charges
+for a 4th, so the tool refuses more.
 """
 
 import argparse
@@ -21,6 +22,7 @@ import time
 from pathlib import Path
 
 from agnes import BATCH, PROJECT, Agnes, AgnesError, data_uri
+from agnes.client import FREE_IMAGE_REFS
 
 from .common import api_key, collect, say
 
@@ -31,12 +33,15 @@ def main():
     parser = argparse.ArgumentParser(description="Generate images from prompt text files.")
     parser.add_argument("files", nargs="+", type=Path, help="text files with one prompt per line")
     parser.add_argument("--ref", type=Path, action="append", default=[],
-                        help="PNG or JPG to base every image on (repeat for several; say in the prompt what each is for)")
+                        help=f"PNG or JPG to base every image on (up to {FREE_IMAGE_REFS}, the free limit; "
+                             "say in the prompt what each is for)")
     args = parser.parse_args()
 
+    if len(args.ref) > FREE_IMAGE_REFS:
+        sys.exit(f"Use at most {FREE_IMAGE_REFS} --ref images: Agnes charges for the 4th and later.")
     try:
         references = [data_uri(path) for path in args.ref]
-    except OSError as error:
+    except (OSError, AgnesError) as error:
         sys.exit(f"Can't read reference image: {error}")
 
     jobs, failed = collect(args.files)

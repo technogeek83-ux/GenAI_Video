@@ -444,7 +444,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(saved["chosen"], 0)
         self.assertEqual(self.call("GET", "/media/" + saved["stills"][0]["file"])[1], PNG)
 
-    def test_scene_place_photos_follow_the_cast_up_to_five(self):
+    def test_a_still_sends_at_most_three_references_the_free_limit(self):
         refs = [self.call("POST", "/api/references", raw=PNG, headers={"X-Filename": f"p{n}.png"})[1]["path"] for n in range(6)]
         project = self.new_project("Places", shots=1)
         url = f"/api/projects/{project['id']}"
@@ -456,11 +456,14 @@ class StudioTest(unittest.TestCase):
         done = self.wait_job(self.call("POST", f"{url}/shots/{sid}/still")[1])
         self.assertEqual(done["state"], "done", done)
         body = self.bodies("/v1/images/generations")[0]
-        self.assertEqual(len(body["extra_body"]["image"]), 5)
-        self.assertIn("image 4 is the setting: use this place", body["prompt"])
-        self.assertNotIn("image 6", body["prompt"])
+        self.assertEqual(len(body["extra_body"]["image"]), 3)  # the 4th and later would cost money
+        self.assertIn("image 3", body["prompt"])
+        self.assertNotIn("image 4", body["prompt"])
         saved = self.call("GET", url)[1]
-        chosen, left_out = shot_references(saved, saved["videos"][0]["scenes"][0])
+        scene = saved["videos"][0]["scenes"][0]
+        chosen, left_out = shot_references(saved, scene, limit=3)
+        self.assertEqual(([r["file"] for r in chosen], left_out), (refs[:3], 3))
+        chosen, left_out = shot_references(saved, scene)  # a video still takes 5: the cast, then places
         self.assertEqual(([r["file"] for r in chosen], left_out), (refs[:5], 1))
 
     def test_video_from_a_still_and_from_text(self):
