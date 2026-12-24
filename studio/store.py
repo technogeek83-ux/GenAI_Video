@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from agnes import OUTPUT, PROJECT, REFERENCES
+from agnes.client import MAX_SEED
 
 from .errors import Invalid, NotFound, Stale
 
@@ -40,7 +41,6 @@ PHOTO_SUFFIXES = (".png", ".jpg", ".jpeg")
 SOUND_SUFFIXES = (".mp3", ".wav", ".m4a")
 # How a shot can be animated. "keyframe" (older pages and saved takes) means "start".
 VIDEO_MODES = ("start", "end", "start_end", "reference", "text")
-MAX_SEED = 2**31 - 1
 MAX_VIDEOS, MAX_SCENES, MAX_SHOTS = 12, 30, 200  # per project; shots across all videos
 ROLES = {  # what a reference photo is for, and how the prompt says so
     "face": "the person's face: keep this exact face and identity",

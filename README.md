@@ -95,7 +95,7 @@ The `.py` files in the project root are thin entry points. More in `docs\backend
 | Script | Use |
 |---|---|
 | `batch_images.py` | Images from prompt files (drag onto `input\generate_images.bat`) |
-| `batch_videos.py` | Videos from prompt files (drag onto `input\generate_videos.bat`) |
+| `batch_videos.py` | Videos from prompt files (drag onto `input\generate_videos.bat`). `--first`/`--last` start or end on a picture, `--image` (up to 5) and `--audio` (up to 3) add references, `--seed` repeats a look; `--dry-run` shows what would be sent |
 | `generate_prompts.py` | Turn a script in `input\briefs\` into a prompt file in `input\prompts\` |
 
 ## Tests
@@ -103,6 +103,7 @@ The `.py` files in the project root are thin entry points. More in `docs\backend
 ```
 python test\test_studio.py            studio, against a fake Agnes (free)
 python test\test_client.py            the Agnes client: retries, queue, polling (free)
+python test\test_cli.py               the video tool's options, dry run only (free)
 python test\test_layout.py            the folder layout (free)
 python test\live\test_connection.py   one real request to check your key
 python test\live\test_free_models.py  real requests to each free model

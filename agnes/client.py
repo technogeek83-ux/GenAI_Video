@@ -32,6 +32,7 @@ NETWORK_ERRORS = (OSError, http.client.HTTPException)
 MAX_VIDEO_IMAGES = 5  # Agnes refuses more reference images than this for a video
 MAX_VIDEO_AUDIOS = 3  # and more reference audio clips than this
 FREE_IMAGE_REFS = 3  # a still's 4th and later reference images cost money, so they are never sent
+MAX_SEED = 2**31 - 1  # the largest seed Agnes takes
 MAX_POLL_ERRORS = 10  # consecutive failed status checks before giving up
 USER_AGENT = "agnes-tools/1.0"
 
