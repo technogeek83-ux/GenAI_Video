@@ -130,7 +130,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             name = "index.html" if path == "/" else path.lstrip("/")
             target = (WEB / name).resolve()
-            if "/" in name or not target.is_file() or target.parent != WEB.resolve():
+            folder = WEB.resolve() / "js" if name.startswith("js/") else WEB.resolve()  # web/ and web/js/ only
+            if "/" in name.removeprefix("js/") or not target.is_file() or target.parent != folder:
                 return self.fail(404, "Not found")
             cache = "no-cache"
         size = target.stat().st_size

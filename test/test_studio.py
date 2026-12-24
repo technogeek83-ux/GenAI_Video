@@ -214,6 +214,15 @@ class StudioTest(unittest.TestCase):
         self.assertIn("default-src 'self'", response.getheader("Content-Security-Policy"))
         self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
 
+    def test_the_page_scripts_load_from_the_js_folder_only(self):
+        code, page, _ = self.call("GET", "/")
+        self.assertIn(b'<script type="module" src="/js/main.js">', page)
+        code, _, response = self.call("GET", "/js/main.js")
+        self.assertEqual(code, 200)
+        self.assertTrue(response.getheader("Content-Type").startswith("text/javascript"))
+        for path in ("/js/../studio/server.py", "/js/x/main.js", "/studio/server.py"):
+            self.assertEqual(self.call("GET", path)[0], 404, path)
+
     def test_the_studio_can_be_installed_as_an_app(self):
         code, page, _ = self.call("GET", "/")
         self.assertIn(b'rel="manifest" href="/manifest.webmanifest"', page)
