@@ -122,7 +122,12 @@
   };
   const MODELS = ["agnes-image-2.5-flash", "agnes-image-2.1-flash", "agnes-image-2.0-flash"];
   const ROLES = { face: "Face", outfit: "Outfit", place: "Place", style: "Look", other: "Other" };
-  const MAX_REFERENCES = 5;
+  const MAX_PHOTOS = 5;  // per reference list, and per video from references
+  const MAX_SOUNDS = 3;
+  const FREE_STILL_PHOTOS = 3;  // a still's 4th and later reference photos would cost money
+  const isSound = (file) => /\.(mp3|wav|m4a)$/i.test(file);
+  const VIDEO_MODES = [["start", "Start frame"], ["start_end", "Start → end"], ["end", "End frame"],
+    ["reference", "From references"], ["text", "From text"]];
   const FALLBACK_CAMERA = [["", "Auto"]]; // the real lists come from /api/status
 
   const state = {
@@ -154,8 +159,8 @@
   const runtimeOf = (v, shots) => shots.reduce((sum, s) => sum + lengthOf(v, s), 0);
   const takeOf = (shot) => (shot.videos.length ? (shot.take != null && shot.take < shot.videos.length ? shot.take : shot.videos.length - 1) : null);
   const emptyShot = (fields = {}) => ({
-    id: newId("s"), prompt: "", framing: "", movement: "", seconds: null,
-    stills: [], chosen: null, videos: [], take: null, pending: null, ...fields,
+    id: newId("s"), prompt: "", framing: "", movement: "", seconds: null, seed: null, mode: "start",
+    stills: [], chosen: null, end: null, videos: [], take: null, pending: null, ...fields,
   });
   const emptyScene = (fields = {}) => ({ id: newId("c"), heading: "", setting: "", outfit: "", references: [], shots: [], ...fields });
   const hasWork = (shots) => shots.some((s) => s.prompt.trim() || s.stills.length || s.videos.length);
@@ -224,7 +229,8 @@
         id: v.id, title: v.title, idea: v.idea, ratio: v.ratio, seconds: v.seconds,
         scenes: v.scenes.map((c) => ({
           id: c.id, heading: c.heading, setting: c.setting, outfit: c.outfit, references: c.references,
-          shots: c.shots.map((s) => ({ id: s.id, prompt: s.prompt, framing: s.framing, movement: s.movement, seconds: s.seconds })),
+          shots: c.shots.map((s) => ({ id: s.id, prompt: s.prompt, framing: s.framing, movement: s.movement, seconds: s.seconds,
+            seed: s.seed ?? null, mode: s.mode || "start" })),
         })),
       })),
     };
@@ -243,7 +249,7 @@
     const fresh = new Map(allShots(server).map((s) => [s.id, s]));
     for (const shot of allShots(local)) {
       const s = fresh.get(shot.id);
-      if (s) Object.assign(shot, { stills: s.stills, chosen: s.chosen, videos: s.videos, take: s.take, pending: s.pending, full_prompt: s.full_prompt, motion_prompt: s.motion_prompt });
+      if (s) Object.assign(shot, { stills: s.stills, chosen: s.chosen, end: s.end, videos: s.videos, take: s.take, pending: s.pending, full_prompt: s.full_prompt, motion_prompt: s.motion_prompt });
     }
   }
 
@@ -443,31 +449,40 @@
   }
 
   // ---------- references (cast and places) ----------
-  const castTarget = () => ({
-    label: "cast", list: () => state.project.references, room: () => MAX_REFERENCES,
-    after: renderCastRefs,
-  });
-  const placeTarget = (cid) => ({
-    label: "place", list: () => sceneOf(cid).references,
-    room: () => MAX_REFERENCES - state.project.references.length,
-    after: updateAll,
-  });
+  const castTarget = () => ({ label: "cast", list: () => state.project.references, after: renderCastRefs });
+  const placeTarget = (cid) => ({ label: "place", list: () => sceneOf(cid).references, after: updateAll });
+  const countKind = (refs, sound) => refs.filter((r) => isSound(r.file) === sound).length;
+  const listFull = (refs) => countKind(refs, false) >= MAX_PHOTOS && countKind(refs, true) >= MAX_SOUNDS;
+  // The cast's references, then the scene's, one kind only, each file once: what a shot can send.
+  function shotRefs(scene, sound) {
+    const seen = new Set();
+    return [...state.project.references, ...scene.references]
+      .filter((r) => isSound(r.file) === sound && !seen.has(r.file) && seen.add(r.file));
+  }
 
   function renderRefList(list, refs, after) {
     list.replaceChildren(...refs.map((ref, index) => {
+      const name = ref.file.split("/").pop();
+      const remove = el("button", { class: "btn ghost small", "aria-label": "Remove " + name }, "Remove");
+      remove.addEventListener("click", () => { refs.splice(index, 1); after(); markDirty(); });
+      if (isSound(ref.file)) {
+        return el("li", { class: "ref-item sound" },
+          el("span", { class: "ref-sound-icon" }, icon("sound")),
+          el("span", { class: "ref-sound" }, el("span", { class: "ref-name" }, "Sound · " + name),
+            el("audio", { src: media(ref.file), controls: true, preload: "none", "aria-label": "Play " + name })),
+          remove);
+      }
       const role = el("select", { "aria-label": "What this photo is for" },
         ...Object.entries(ROLES).map(([value, label]) => el("option", { value }, label)));
       role.value = ref.role;
       role.addEventListener("change", () => { ref.role = role.value; markDirty(); });
-      const remove = el("button", { class: "btn ghost small", "aria-label": "Remove this reference photo" }, "Remove");
-      remove.addEventListener("click", () => { refs.splice(index, 1); after(); markDirty(); });
       return el("li", { class: "ref-item" }, el("img", { src: media(ref.file), alt: "" }), role, remove);
     }));
   }
 
   function renderCastRefs() {
     renderRefList(ws.castRefs, state.project.references, renderCastRefs);
-    ws.chooseRef.disabled = state.project.references.length >= MAX_REFERENCES;
+    ws.chooseRef.disabled = listFull(state.project.references);
     updateAll();
   }
 
@@ -524,19 +539,22 @@
     growToFit(setting);
     growToFit(costume);
     const bits = [scene.setting.trim() ? "setting" : "", scene.outfit.trim() ? "costume change" : "",
-      scene.references.length ? plural(scene.references.length, "place photo") : ""].filter(Boolean);
+      countKind(scene.references, false) ? plural(countKind(scene.references, false), "place photo") : "",
+      countKind(scene.references, true) ? plural(countKind(scene.references, true), "sound") : ""].filter(Boolean);
     q(".scene-summary").textContent = bits.length ? "· " + bits.join(", ") : "· none yet";
-    const room = MAX_REFERENCES - state.project.references.length;
+    const castPhotos = countKind(state.project.references, false);
+    const room = FREE_STILL_PHOTOS - castPhotos;
     const key = JSON.stringify([scene.references, room]);
     if (q(".place-refs").dataset.key !== key) {
       q(".place-refs").dataset.key = key;
       renderRefList(q(".place-refs"), scene.references, updateAll);
     }
-    q(".ref-room").textContent = room > 0
-      ? `Agnes takes 5 photos per still. The cast uses ${state.project.references.length}, so up to ${room} place photos are used.`
-      : "The cast already uses all 5 photos, so place photos are not used.";
-    q(".ref-room").classList.toggle("error", scene.references.length > room);
-    q(".choose-place").disabled = scene.references.length >= MAX_REFERENCES;
+    q(".ref-room").textContent = (room > 0
+      ? `A still uses ${FREE_STILL_PHOTOS} photos for free. The cast uses ${castPhotos}, so up to ${room} place photo${room === 1 ? "" : "s"} go into stills.`
+      : `A still uses ${FREE_STILL_PHOTOS} photos for free, and the cast already fills them, so place photos are not in stills.`)
+      + ` A video from references uses up to ${MAX_PHOTOS} photos and ${MAX_SOUNDS} sounds.`;
+    q(".ref-room").classList.toggle("error", false);
+    q(".choose-place").disabled = listFull(scene.references);
     const up = q(".move-up"), down = q(".move-down");
     up.disabled = index === 0;
     down.disabled = index === v.scenes.length - 1;
@@ -683,6 +701,41 @@
 
   // ---------- shots ----------
   const jobPath = (id, action) => `/api/projects/${state.project.id}/shots/${id}/${action}`;
+  const startIndex = (shot) => (shot.stills.length ? (shot.chosen != null && shot.chosen < shot.stills.length ? shot.chosen : shot.stills.length - 1) : null);
+  const endIndex = (shot) => (shot.end != null && shot.end < shot.stills.length ? shot.end : null);
+
+  // Can this mode run for this shot, and what would it send? The server checks again; this is
+  // so the menu and the "Sends" line tell the truth before anything is queued.
+  function modeInfo(scene, shot, mode) {
+    const start = startIndex(shot), end = endIndex(shot);
+    if (mode === "start") {
+      return start == null ? { ok: false, why: "make a still first" } : { ok: true, sends: `still ${start + 1} as the first frame` };
+    }
+    if (mode === "end") {
+      return end == null ? { ok: false, why: "choose an end still" } : { ok: true, sends: `still ${end + 1} as the last frame` };
+    }
+    if (mode === "start_end") {
+      if (start == null || end == null) return { ok: false, why: "needs a start and an end still" };
+      return { ok: true, sends: `still ${start + 1} as the first frame and still ${end + 1} as the last` };
+    }
+    if (mode === "reference") {
+      const own = start != null ? 1 : 0;
+      const photos = shotRefs(scene, false), sounds = shotRefs(scene, true);
+      const usedPhotos = Math.min(photos.length, MAX_PHOTOS - own), usedSounds = Math.min(sounds.length, MAX_SOUNDS);
+      if (!own && !usedPhotos && !usedSounds) return { ok: false, why: "add a still, a photo or a sound" };
+      const parts = [own ? "this shot's still" : "", usedPhotos ? plural(usedPhotos, "reference photo") : "",
+        usedSounds ? plural(usedSounds, "sound") : ""].filter(Boolean);
+      const left = photos.length - usedPhotos + sounds.length - usedSounds;
+      return { ok: true, sends: parts.join(", ") + (left ? ` (${left} left out: Agnes takes ${MAX_PHOTOS} pictures and ${MAX_SOUNDS} sounds)` : "") };
+    }
+    return { ok: true, sends: "the prompt only" };
+  }
+  // The shot's own mode when it can run, else the first one that can.
+  function modeFor(scene, shot) {
+    const wanted = shot.mode === "keyframe" ? "start" : shot.mode || "start";
+    if (modeInfo(scene, shot, wanted).ok) return wanted;
+    return VIDEO_MODES.map(([key]) => key).find((key) => modeInfo(scene, shot, key).ok);
+  }
 
   function makeCard(id) {
     const card = $("#tplShot").content.cloneNode(true).firstElementChild;
@@ -707,9 +760,20 @@
     q(".move-down").addEventListener("click", () => moveShot(id, 1));
     q(".remove-shot").addEventListener("click", () => removeShot(id));
     q(".make-still").addEventListener("click", () => startJob(jobPath(id, "still"), {}, id));
-    q(".animate").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "keyframe" }, id));
-    q(".ref-video").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "reference" }, id));
-    q(".text-video").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "text" }, id));
+    q(".video-mode").addEventListener("change", (event) => { shotOf(id).mode = event.target.value; markDirty(); updateAll(); });
+    q(".make-video").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: q(".video-mode").value }, id));
+    q(".seed").addEventListener("change", (event) => {
+      const box = event.target, value = box.value.trim();
+      const seed = value === "" ? null : Number(value);
+      if (seed !== null && !(Number.isInteger(seed) && seed >= 0 && seed <= 2147483647)) {
+        toast("A seed is a whole number from 0 to 2147483647, or empty for a new take each time.", "error");
+        box.value = shotOf(id).seed ?? "";
+        return;
+      }
+      shotOf(id).seed = seed;
+      markDirty();
+    });
+    q(".end-still").addEventListener("change", (event) => choose(id, "end", event.target.value === "" ? null : Number(event.target.value)));
     q(".check-again").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "resume" }, id));
     q(".tab-still").addEventListener("click", () => { view.show = "still"; updateAll(); });
     q(".tab-video").addEventListener("click", () => { view.show = "video"; updateAll(); });
@@ -723,7 +787,8 @@
     const view = (shotView[shot.id] = shotView[shot.id] || {});
     const hasStill = shot.stills.length > 0;
     const hasVideo = shot.videos.length > 0;
-    const chosen = hasStill ? (shot.chosen ?? shot.stills.length - 1) : null;
+    const chosen = startIndex(shot);
+    const end = endIndex(shot);
     const take = takeOf(shot);
 
     // Jump to new results as they arrive, and never show media that is not there.
@@ -758,6 +823,8 @@
       options(length, [["", `Default (${v.seconds}s)`], ...Array.from({ length: 9 }, (_, i) => [String(i + 4), `${i + 4} seconds`])]);
     }
     length.value = shot.seconds ? String(shot.seconds) : "";
+    fill(q(".seed"), shot.seed == null ? "" : String(shot.seed));
+    q(".seed").setAttribute("aria-label", `Seed for shot ${n}`);
     q(".still-prompt").textContent = shot.full_prompt || "Save a prompt to see the full text.";
     q(".motion-prompt").textContent = shot.motion_prompt || "Save a prompt to see the full text.";
 
@@ -785,7 +852,7 @@
     q(".in-cut").hidden = !(showVideo && view.video === take && shot.videos.length > 1);
 
     // Versions: stills to animate from, and takes for the cut
-    const versionsKey = JSON.stringify([shot.stills.map((s) => s.file), chosen, shot.videos.map((x) => x.file), view.video, showVideo, take]);
+    const versionsKey = JSON.stringify([shot.stills.map((s) => s.file), chosen, end, shot.videos.map((x) => x.file), view.video, showVideo, take]);
     const versions = q(".versions");
     versions.hidden = !(hasStill || hasVideo);
     if (versions.dataset.key !== versionsKey) {
@@ -796,7 +863,10 @@
       if (hasStill) {
         stills.append(el("span", { class: "strip-label" }, "Stills"));
         shot.stills.forEach((still, i) => {
-          const thumb = el("button", { class: "thumb", "aria-pressed": String(i === chosen && !showVideo), "aria-label": `Use still ${i + 1}` }, el("img", { src: media(still.file), alt: "", loading: "lazy" }));
+          const badge = (i === chosen ? "S" : "") + (i === end ? "E" : "");
+          const roles = [i === chosen ? "start" : "", i === end ? "end" : ""].filter(Boolean).join(" and ");
+          const thumb = el("button", { class: "thumb", "data-badge": badge || null, "aria-pressed": String(i === chosen && !showVideo),
+            "aria-label": `Start on still ${i + 1}` + (roles ? ` (now the ${roles} still)` : "") }, el("img", { src: media(still.file), alt: "", loading: "lazy" }));
           thumb.addEventListener("click", () => choose(shot.id, "still", i));
           stills.append(thumb);
         });
@@ -804,6 +874,11 @@
         drop.addEventListener("click", () => removeMedia(shot.id, "still", chosen));
         stills.append(drop);
       }
+      const endRow = q(".end-row"), endSelect = q(".end-still");
+      endRow.hidden = !hasStill;
+      options(endSelect, [["", "None"], ...shot.stills.map((_, i) => [String(i), `Still ${i + 1}`])]);
+      endSelect.value = end == null ? "" : String(end);
+      endSelect.setAttribute("aria-label", `End still for shot ${n}`);
       if (hasVideo) {
         videos.append(el("span", { class: "strip-label" }, "Takes"));
         shot.videos.forEach((clip, i) => {
@@ -839,17 +914,23 @@
     makeStill.textContent = hasStill ? "Make another still" : "Make still";
     makeStill.classList.toggle("primary", !hasStill);
     makeStill.disabled = stillBusy;
-    const animate = q(".animate");
-    animate.hidden = !hasStill || !!shot.pending;
-    animate.textContent = hasVideo ? "Animate again" : "Animate still";
-    animate.disabled = videoBusy;
-    const refVideo = q(".ref-video");
-    const generated = new Set(allShots(state.project).flatMap((s) => s.stills.map((st) => st.file)));
-    const refs = [...state.project.references, ...scene.references];
-    refVideo.hidden = !!shot.pending || !(hasStill || refs.some((r) => generated.has(r.file)));
-    refVideo.disabled = videoBusy;
-    q(".text-video").hidden = !!shot.pending;
-    q(".text-video").disabled = videoBusy;
+    const modeSelect = q(".video-mode");
+    const infos = VIDEO_MODES.map(([key, label]) => [key, label, modeInfo(scene, shot, key)]);
+    const modeKey = JSON.stringify(infos.map(([key, , info]) => [key, info.ok, info.why]));
+    if (modeSelect.dataset.key !== modeKey) {
+      modeSelect.dataset.key = modeKey;
+      modeSelect.replaceChildren(...infos.map(([key, label, info]) =>
+        el("option", { value: key, disabled: !info.ok }, info.ok ? label : `${label} (${info.why})`)));
+    }
+    const mode = modeFor(scene, shot);
+    if (modeSelect.value !== mode) modeSelect.value = mode;
+    modeSelect.setAttribute("aria-label", `How to make the video for shot ${n}`);
+    q(".video-group").hidden = !!shot.pending;
+    const makeVideo = q(".make-video");
+    makeVideo.disabled = videoBusy;
+    makeVideo.textContent = hasVideo ? "Make another video" : "Make video";
+    makeVideo.classList.toggle("primary", hasStill || hasVideo);
+    q(".sends").textContent = shot.pending ? "" : "Sends: " + modeInfo(scene, shot, mode).sends + (shot.seed != null ? ` · seed ${shot.seed}` : "");
     q(".check-again").hidden = !shot.pending || videoBusy;
     const download = q(".download");
     const current = showVideo ? videoFile : stillFile;
@@ -910,13 +991,14 @@
 
   async function choose(id, kind, index) {
     const shot = shotOf(id);
-    if (kind === "still") { shot.chosen = index; shotView[id].show = "still"; } else shot.take = index;
+    if (kind === "still") { shot.chosen = index; shotView[id].show = "still"; } else if (kind === "end") shot.end = index; else shot.take = index;
     updateAll();
     try {
       await flushSave();
       mergeServer(state.project, await api("POST", jobPath(id, "choose"), { kind, index }));
       updateAll();
       if (kind === "video") toast("This take goes into the cut.");
+      if (kind === "end") toast(index == null ? "No end still: videos are free to end anywhere." : `Still ${index + 1} is now the end still.`);
     } catch (error) { toast(error.message, "error"); }
   }
 
@@ -991,16 +1073,18 @@
   async function animateAll() {
     const todo = shotsOf(video()).filter((s) => s.prompt.trim() && !s.videos.length && !s.pending && !activeJob(s.id, "video"));
     if (!todo.length) { toast("Every shot already has a take or is being made."); return; }
-    const noStill = todo.filter((s) => !s.stills.length).length;
+    const sceneOfShot = (s) => locate(s.id).scene;
+    const noStill = todo.filter((s) => modeFor(sceneOfShot(s), s) === "text").length;
     const minutes = todo.length * 8;
     const sure = await confirmDialog({
       title: `Make ${plural(todo.length, "video")}?`,
       body: `Videos are made one at a time on the free tier, about 6 to 10 minutes each: roughly ${minutes} minutes in all, plus any wait while Agnes's queue is full.` +
-        (noStill ? ` ${noStill} shot${noStill === 1 ? " has" : "s have"} no still, so ${noStill === 1 ? "it" : "they"} will be made from text only.` : ""),
+        " Each shot uses the way its menu shows." +
+        (noStill ? ` ${noStill} shot${noStill === 1 ? " is" : "s are"} made from text only.` : ""),
       ok: "Start",
     });
     if (!sure) return;
-    for (const shot of todo) await startJob(jobPath(shot.id, "video"), { mode: shot.stills.length ? "keyframe" : "text" }, shot.id);
+    for (const shot of todo) await startJob(jobPath(shot.id, "video"), { mode: modeFor(sceneOfShot(shot), shot) }, shot.id);
   }
 
   // The server already put the written shots into the project; every open window just reloads.
@@ -1136,8 +1220,11 @@
         .filter((path) => !seen.has(path) && seen.add(path));
       $("#refEmpty").hidden = paths.length > 0;
       for (const path of paths.slice(0, 120)) {
-        const tile = el("button", { class: "tile", "aria-label": "Use " + path.split("/").pop() },
-          el("span", { class: "tile-media", style: null }, el("img", { src: media(path), alt: "", loading: "lazy" })));
+        const name = path.split("/").pop();
+        const look = isSound(path)
+          ? el("span", { class: "tile-media tile-sound" }, icon("sound"), el("span", { class: "tile-name" }, name))
+          : el("span", { class: "tile-media", style: null }, el("img", { src: media(path), alt: "", loading: "lazy" }));
+        const tile = el("button", { class: "tile", "aria-label": "Use " + name }, look);
         tile.addEventListener("click", () => setReference(path));
         grid.append(tile);
       }
@@ -1147,15 +1234,20 @@
   function setReference(path) {
     const target = state.refTarget || castTarget();
     const refs = target.list();
-    if (refs.some((r) => r.file === path)) { toast("That photo is already a reference."); return; }
-    if (refs.length >= MAX_REFERENCES) { toast(`Up to ${MAX_REFERENCES} reference photos.`, "error"); return; }
-    const role = target.label === "place" ? "place" : refs.length ? "outfit" : "face";
+    const sound = isSound(path);
+    if (refs.some((r) => r.file === path)) { toast("That file is already a reference."); return; }
+    if (sound && countKind(refs, true) >= MAX_SOUNDS) { toast(`Up to ${MAX_SOUNDS} sounds here.`, "error"); return; }
+    if (!sound && countKind(refs, false) >= MAX_PHOTOS) { toast(`Up to ${MAX_PHOTOS} photos here.`, "error"); return; }
+    const photos = countKind(refs, false);
+    const role = sound ? "sound" : target.label === "place" ? "place" : photos ? "outfit" : "face";
     refs.push({ file: path, role });
     target.after();
     markDirty();
     $("#refDialog").close();
-    toast(target.room() <= 0 ? "Added, but the cast already uses all 5 photos, so it is not sent yet."
-      : "Reference photo added. Choose what it is for in the list.");
+    toast(sound ? "Sound added. Videos made from references use it."
+      : target.label === "cast" && photos >= FREE_STILL_PHOTOS
+        ? `Photo added. Stills use only the first ${FREE_STILL_PHOTOS} (the free limit); videos from references use it.`
+        : "Reference photo added. Choose what it is for in the list.");
   }
 
   async function uploadReference(file) {

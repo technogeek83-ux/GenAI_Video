@@ -21,6 +21,7 @@
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 10l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2m-7 0l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path d="M4 17l5-4 4 3 3-2 4 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm10-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z" fill="currentColor"/></symbol>
@@ -136,17 +137,17 @@
 
 <dialog id="refDialog" class="wide" aria-labelledby="refTitle">
   <div class="dialog">
-    <h2 id="refTitle">Add a reference photo</h2>
-    <p class="hint">Use a clear photo: a face, an outfit, a place or a look. Choose what it is for once it is added.</p>
+    <h2 id="refTitle">Add a reference</h2>
+    <p class="hint">A clear photo of a face, an outfit, a place or a look, or a sound (music, a voice) for videos made from references. Choose what a photo is for once it is added.</p>
     <label id="dropZone" class="dropzone" for="refFile">
       <svg class="icon big" aria-hidden="true"><use href="#i-image"/></svg>
-      <strong>Drop a PNG or JPG here</strong>
+      <strong>Drop a photo (PNG, JPG) or a sound (MP3, WAV, M4A) here</strong>
       <span class="hint">or click to browse (up to 10 MB)</span>
-      <input id="refFile" type="file" accept="image/png,image/jpeg" class="sr-only">
+      <input id="refFile" type="file" accept="image/png,image/jpeg,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,.m4a" class="sr-only">
     </label>
     <h3>Or pick one you already have</h3>
     <div id="refGrid" class="grid small"></div>
-    <p id="refEmpty" class="hint" hidden>No images yet.</p>
+    <p id="refEmpty" class="hint" hidden>Nothing yet.</p>
     <div class="dialog-actions"><button id="refClose" class="btn">Close</button></div>
   </div>
 </dialog>
@@ -206,11 +207,11 @@
           <div class="ref-head">
             <div>
               <strong>Cast references</strong>
-              <p class="hint">Up to 5 photos for faces, outfits or a look. Every still is based on them. For videos, only stills made by Agnes can be used.</p>
+              <p class="hint">Up to 5 photos (faces, outfits, a look) and 3 sounds. A still uses the first 3 photos, the free limit; a video from references uses photos and sounds.</p>
             </div>
-            <button class="btn choose-ref">Add photo</button>
+            <button class="btn choose-ref">Add</button>
           </div>
-          <ul class="ref-list cast-refs" aria-label="Cast reference photos"></ul>
+          <ul class="ref-list cast-refs" aria-label="Cast references"></ul>
         </div>
       </div>
     </details>
@@ -282,9 +283,9 @@
         <div class="reference">
           <div class="ref-head">
             <div><strong>Place references</strong><p class="hint ref-room"></p></div>
-            <button class="btn small choose-place">Add photo</button>
+            <button class="btn small choose-place">Add</button>
           </div>
-          <ul class="ref-list place-refs" aria-label="Place reference photos"></ul>
+          <ul class="ref-list place-refs" aria-label="Place references"></ul>
         </div>
       </div>
     </details>
@@ -322,6 +323,8 @@
         <label>Framing <select class="framing"></select></label>
         <label>Camera <select class="movement"></select></label>
         <label>Length <select class="length"></select></label>
+        <label title="The same seed and inputs give a similar take. Leave empty for a new one each time.">Seed
+          <input class="seed" type="number" min="0" max="2147483647" step="1" placeholder="Random" inputmode="numeric"></label>
       </div>
       <details class="full"><summary>Full prompts sent to Agnes</summary>
         <p class="label">Still</p><p class="mono still-prompt"></p>
@@ -329,16 +332,19 @@
       </details>
       <div class="versions" hidden>
         <div class="strip stills-strip" aria-label="Still versions"></div>
+        <label class="end-row" hidden>End still <select class="end-still"></select></label>
         <div class="strip videos-strip" aria-label="Takes"></div>
       </div>
       <div class="shot-actions">
         <button class="btn make-still"></button>
-        <button class="btn primary animate">Animate still</button>
-        <button class="btn ref-video" title="Uses this shot's still plus the reference photos Agnes made">Animate from references</button>
-        <button class="btn text-video">Video from text</button>
+        <span class="video-group">
+          <button class="btn primary make-video">Make video</button>
+          <select class="video-mode" aria-label="How to make the video"></select>
+        </span>
         <button class="btn check-again" hidden>Check again</button>
         <a class="btn ghost download" download hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
       </div>
+      <p class="sends" aria-live="polite"></p>
       <p class="shot-status" role="status"></p>
     </div>
   </article>
