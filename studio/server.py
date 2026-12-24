@@ -21,6 +21,7 @@ CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 's
        "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
 mimetypes.add_type("video/mp4", ".mp4")
+mimetypes.add_type("audio/mp4", ".m4a")  # reference sounds play in the studio
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("application/manifest+json", ".webmanifest")  # makes the studio installable as an app
 

@@ -33,6 +33,7 @@ PNG = bytes.fromhex(
     "0000000d49444154789c6360f8cfc00000030101009f4d6bd10000000049454e44ae426082"
 )
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 3000
+MP3 = b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" * 200
 BREAKDOWN = """OUTFIT: A knee-length red cotton dress with short sleeves
 SCENE: Grove | cherry trees at dusk, warm backlight
 Wide | slow push in | She walks
@@ -475,12 +476,12 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(done["state"], "done", done)
         payload = self.bodies("/v1/videos")[0]
         self.assertEqual((payload["mode"], payload["size"], payload["seconds"]), ("keyframe", "720P", "5"))
-        self.assertIn("/files/still.png", payload["first_frame"])
+        self.assertTrue(payload["first_frame"].startswith("data:image/png;base64,"))  # the local file, not a link
         self.assertNotIn("aspect_ratio", payload)
         done = self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/video", {"mode": "text"})[1])
         self.assertEqual(done["state"], "done", done)
         shot = shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]
-        self.assertEqual([v["mode"] for v in shot["videos"]], ["keyframe", "text"])
+        self.assertEqual([v["mode"] for v in shot["videos"]], ["start", "text"])  # "keyframe" is saved as "start"
         self.assertIsNone(shot["pending"])
         self.assertEqual(self.call("GET", "/media/" + shot["videos"][0]["file"])[1], MP4)
 
@@ -509,26 +510,140 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(len(body["extra_body"]["image"]), 2)
         self.assertIn("image 2 is the outfit: wear exactly this design", body["prompt"])
 
-    def test_video_from_references_uses_generated_stills_only(self):
-        uploaded = self.call("POST", "/api/references", raw=PNG, headers={"X-Filename": "mine.png"})[1]["path"]
-        project = self.new_project("Video refs", shots=2)
-        pid, a, b = project["id"], shots_of(project)[0]["id"], shots_of(project)[1]["id"]
-        self.assertEqual(self.call("POST", f"/api/projects/{pid}/shots/{a}/video", {"mode": "reference"})[0], 400)  # nothing to show Agnes
-        for sid in (a, b):
-            self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{sid}/still")[1])
-        made = self.call("GET", f"/api/projects/{pid}")[1]
-        outfit_still = shots_of(made)[1]["stills"][0]["file"]
-        self.call("PUT", f"/api/projects/{pid}", {"references": [
-            {"file": uploaded, "role": "face"}, {"file": outfit_still, "role": "outfit"}]})
-        done = self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/{a}/video", {"mode": "reference"})[1])
+    # ---- every video mode ------------------------------------------------------
+
+    def upload(self, data, name):
+        code, body, _ = self.call("POST", "/api/references", raw=data, headers={"X-Filename": name})
+        self.assertEqual(code, 201, body)
+        return body["path"]
+
+    def video(self, pid, sid, mode):
+        code, job, _ = self.call("POST", f"/api/projects/{pid}/shots/{sid}/video", {"mode": mode})
+        self.assertEqual(code, 202, job)
+        done = self.wait_job(job)
         self.assertEqual(done["state"], "done", done)
-        payload = self.bodies("/v1/videos")[0]
-        self.assertEqual(payload["mode"], "reference")
-        self.assertEqual(payload["images"], [shots_of(made)[0]["stills"][0]["url"], shots_of(made)[1]["stills"][0]["url"]])
+        return self.bodies("/v1/videos")[-1]
+
+    def test_old_shots_get_the_new_fields(self):
+        project = self.new_project("Old shot", shots=1)
+
+        def strip(p):
+            for field in ("end", "seed", "mode"):
+                shots_of(p)[0].pop(field, None)
+
+        self.store.save(project["id"], strip(project) or project)
+        shot = shots_of(self.store.get(project["id"]))[0]
+        self.assertEqual((shot["end"], shot["seed"], shot["mode"]), (None, None, "start"))
+
+    def test_seed_and_mode_are_editable(self):
+        project = self.new_project("Seed", shots=1)
+        saved = self.put_tree(project, lambda videos: videos[0]["scenes"][0]["shots"][0].update(seed=42, mode="end"))
+        self.assertEqual((shots_of(saved)[0]["seed"], shots_of(saved)[0]["mode"]), (42, "end"))
+        for bad in ({"seed": -1}, {"seed": "x"}, {"seed": True}, {"mode": "sideways"}):
+            body = {"videos": tree(saved, lambda videos: videos[0]["scenes"][0]["shots"][0].update(bad))}
+            self.assertEqual(self.call("PUT", f"/api/projects/{project['id']}", body)[0], 400, bad)
+        cleared = self.put_tree(saved, lambda videos: videos[0]["scenes"][0]["shots"][0].update(seed=None))
+        self.assertIsNone(shots_of(cleared)[0]["seed"])
+
+    def test_sound_upload_and_references(self):
+        sound = self.upload(MP3, "theme.mp3")
+        self.assertTrue(sound.endswith(".mp3"))
+        listed = {r["path"]: r["kind"] for r in self.call("GET", "/api/references")[1]["references"]}
+        self.assertEqual(listed[sound], "sound")
+        self.assertEqual(self.call("POST", "/api/references", raw=b"not audio", headers={"X-Filename": "a.mp3"})[0], 400)
+        photos = [self.upload(PNG, f"p{n}.png") for n in range(6)]
+        sounds = [self.upload(MP3, f"s{n}.mp3") for n in range(4)]
+        url = f"/api/projects/{self.new_project('Sounds', shots=1)['id']}"
+        for refs in ([{"file": sound, "role": "face"}], [{"file": photos[0], "role": "sound"}],
+                     [{"file": p, "role": "place"} for p in photos], [{"file": s, "role": "sound"} for s in sounds]):
+            self.assertEqual(self.call("PUT", url, {"references": refs})[0], 400, refs)
+        both = [{"file": p, "role": "place"} for p in photos[:5]] + [{"file": s, "role": "sound"} for s in sounds[:3]]
+        code, saved, _ = self.call("PUT", url, {"references": both})
+        self.assertEqual((code, len(saved["references"])), (200, 8))
+        scene = saved["videos"][0]["scenes"][0]
+        self.assertEqual([r["role"] for r in shot_references(saved, scene, kind="sound")[0]], ["sound"] * 3)
+        self.assertEqual(len(shot_references(saved, scene)[0]), 5)
+        self.assertNotIn("sound", [r["role"] for r in shot_references(saved, scene)[0]])
+
+    def test_a_still_never_sends_sounds(self):
+        sound = self.upload(MP3, "hum.mp3")
+        project = self.new_project("Quiet still", shots=1)
+        self.call("PUT", f"/api/projects/{project['id']}", {"references": [{"file": sound, "role": "sound"}]})
+        done = self.wait_job(self.call("POST", f"/api/projects/{project['id']}/shots/s1a/still")[1])
+        self.assertEqual(done["state"], "done", done)
+        self.assertNotIn("image", self.bodies("/v1/images/generations")[0]["extra_body"])
+
+    def test_end_still_is_chosen_and_follows_removals(self):
+        project = self.new_project("End", shots=1)
+        pid, url = project["id"], f"/api/projects/{project['id']}/shots/s1a"
+        for _ in range(3):
+            self.wait_job(self.call("POST", f"{url}/still")[1])
+        self.assertEqual(self.call("POST", f"{url}/choose", {"kind": "end", "index": 9})[0], 400)
+        shot = shots_of(self.call("POST", f"{url}/choose", {"kind": "end", "index": 2})[1])[0]
+        self.assertEqual(shot["end"], 2)
+        shot = shots_of(self.call("POST", f"{url}/remove", {"kind": "still", "index": 0})[1])[0]
+        self.assertEqual(shot["end"], 1)
+        shot = shots_of(self.call("POST", f"{url}/remove", {"kind": "still", "index": 1})[1])[0]
+        self.assertIsNone(shot["end"])
+        self.call("POST", f"{url}/choose", {"kind": "end", "index": 0})
+        shot = shots_of(self.call("POST", f"{url}/choose", {"kind": "end", "index": None})[1])[0]
+        self.assertIsNone(shot["end"])
+
+    def test_every_video_mode_sends_local_files(self):
+        project = self.new_project("Modes", shots=1)
+        pid, url = project["id"], f"/api/projects/{project['id']}/shots/s1a"
+        self.put_tree(project, lambda videos: videos[0]["scenes"][0]["shots"][0].update(seed=7))
+        for _ in range(2):
+            self.wait_job(self.call("POST", f"{url}/still")[1])
+        self.call("POST", f"{url}/choose", {"kind": "still", "index": 0})
+        self.call("POST", f"{url}/choose", {"kind": "end", "index": 1})
+        start = self.video(pid, "s1a", "start")
+        self.assertTrue(start["first_frame"].startswith("data:image/png;base64,"))
+        self.assertNotIn("last_frame", start)
+        end = self.video(pid, "s1a", "end")
+        self.assertTrue(end["last_frame"].startswith("data:image/png;base64,"))
+        self.assertNotIn("first_frame", end)
+        both = self.video(pid, "s1a", "start_end")
+        self.assertTrue(both["first_frame"].startswith("data:") and both["last_frame"].startswith("data:"))
+        text_only = self.video(pid, "s1a", "text")
+        for payload in (start, end, both, text_only):
+            self.assertEqual(payload["seed"], 7)
+        self.assertEqual([p["mode"] for p in (start, end, both, text_only)], ["keyframe", "keyframe", "keyframe", "text"])
+        takes = shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]["videos"]
+        self.assertEqual([(t["mode"], t["seed"]) for t in takes],
+                         [("start", 7), ("end", 7), ("start_end", 7), ("text", 7)])
+
+    def test_modes_refuse_missing_inputs(self):
+        project = self.new_project("Missing", shots=1)
+        pid, url = project["id"], f"/api/projects/{project['id']}/shots/s1a"
+        for mode in ("start", "end", "start_end", "reference"):
+            code, body, _ = self.call("POST", f"{url}/video", {"mode": mode})
+            self.assertEqual(code, 400, mode)
+            self.assertTrue(body.get("error"), body)
+        self.wait_job(self.call("POST", f"{url}/still")[1])
+        self.assertEqual(self.call("POST", f"{url}/video", {"mode": "end"})[0], 400)  # a still, but no end still
+        self.assertEqual(self.call("POST", f"{url}/video", {"mode": "start_end"})[0], 400)
+        self.assertEqual(self.call("POST", f"{url}/video", {"mode": "sideways"})[0], 400)
+
+    def test_reference_video_uses_my_photos_and_sounds(self):
+        face, sound = self.upload(PNG, "me.png"), self.upload(MP3, "song.mp3")
+        project = self.new_project("Mine", shots=1)
+        pid = project["id"]
+        self.call("PUT", f"/api/projects/{pid}", {"references": [{"file": face, "role": "face"}, {"file": sound, "role": "sound"}]})
+        alone = self.video(pid, "s1a", "reference")  # no still yet: my own photo is enough
+        self.assertEqual((alone["mode"], len(alone["images"]), len(alone["audios"])), ("reference", 1, 1))
+        self.assertIn("<Picture 1> is the person's face", alone["prompt"])
+        self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/s1a/still")[1])
+        payload = self.video(pid, "s1a", "reference")
+        self.assertEqual(len(payload["images"]), 2)
+        self.assertTrue(all(i.startswith("data:image/png;base64,") for i in payload["images"]))
+        self.assertEqual(len(payload["audios"]), 1)
+        self.assertTrue(payload["audios"][0].startswith("data:audio/mpeg;base64,"))
         self.assertNotIn("first_frame", payload)
-        self.assertIn("<Picture 2> is the outfit", payload["prompt"])
         self.assertIn("<Picture 1> is this shot's own picture", payload["prompt"])
-        self.assertEqual(shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]["videos"][0]["mode"], "reference")
+        self.assertIn("<Picture 2> is the person's face", payload["prompt"])
+        self.assertIn("<Audio 1> is the sound", payload["prompt"])
+        self.assertEqual(shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]["videos"][-1]["mode"], "reference")
 
     def test_pending_videos_resume_after_a_restart(self):
         project = self.new_project("Resume", shots=1)

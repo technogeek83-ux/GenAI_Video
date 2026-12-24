@@ -3,7 +3,7 @@
 import os
 import shutil
 
-from agnes.client import FREE_IMAGE_REFS, MAX_VIDEO_IMAGES
+from agnes.client import FREE_IMAGE_REFS, MAX_VIDEO_AUDIOS, MAX_VIDEO_IMAGES
 from agnes import HOST, Agnes, AgnesError, ConfigError, VideoFailed, data_uri, load_api_key, parse_breakdown
 
 from . import export
@@ -11,7 +11,7 @@ from .errors import Cancelled, Invalid, JobError, NotFound
 from .jobs import JobManager
 from .store import (FRAMING_WORDS, FRAMINGS, MOVEMENT_WORDS, MOVEMENTS, camera_key, chosen_take, compose_prompt,
                     iter_shots, locate, now, reference_note, reference_phrases, shot_number, shot_references,
-                    shot_seconds, video_of)
+                    shot_seconds, video_of, VIDEO_MODES)
 
 QUEUE_WAIT_MINUTES = 60
 QUEUE_RETRY_SECONDS = 5  # how often to ask again while the free video queue is full
@@ -113,12 +113,17 @@ class Studio:
     # ---- quick edits ----------------------------------------------------------
 
     def choose(self, pid, sid, kind, index):
-        """Pick the still a shot is animated from, or the take that goes into the cut."""
+        """Pick the still a shot starts on ("still"), the one it ends on ("end", index None clears
+        it), or the take that goes into the cut ("video")."""
         def change(project):
             shot = locate(project, sid)[2]
             if not shot:
                 raise NotFound("shot not found")
-            key, field = {"still": ("stills", "chosen"), "video": ("videos", "take")}.get(kind, (None, None))
+            if kind == "end" and index is None:
+                shot["end"] = None
+                return
+            key, field = {"still": ("stills", "chosen"), "end": ("stills", "end"),
+                          "video": ("videos", "take")}.get(kind, (None, None))
             if not key or not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(shot[key]):
                 raise Invalid("no such version")
             shot[field] = index
@@ -140,6 +145,9 @@ class Studio:
                 shot[field] = (len(shot[key]) - 1 if shot[key] else None) if key == "stills" else None
             elif picked is not None and picked > index:
                 shot[field] = picked - 1
+            if key == "stills":  # the end still follows, or goes if it was the one removed
+                end = shot["end"]
+                shot["end"] = None if end == index else (end - 1 if end is not None and end > index else end)
 
         return self.view(self.store.mutate(pid, change))
 
@@ -252,7 +260,8 @@ class Studio:
 
     def start_video(self, pid, sid, mode):
         project, video, scene, shot = self.require_shot(pid, sid)
-        if mode not in ("text", "keyframe", "reference", "resume"):
+        mode = "start" if mode == "keyframe" else mode  # older pages and saved takes
+        if mode not in VIDEO_MODES + ("resume",):
             raise Invalid("unknown video mode")
         if mode == "resume" and not shot["pending"]:
             raise Invalid("there is no video waiting on Agnes for this shot")
@@ -260,10 +269,8 @@ class Studio:
             raise Invalid("a video for this shot is already being made. Use Check again.")
         if mode != "resume" and not shot["prompt"].strip():
             raise Invalid("Write a prompt for this shot first.")
-        if mode == "keyframe" and not self._chosen_still_url(shot):
-            raise Invalid("Make a still first, then animate it.")
-        if mode == "reference" and not self.reference_images(project, scene, shot)[0]:
-            raise Invalid("Make a still for this shot first, or add a generated still as a reference photo.")
+        if mode != "resume":
+            self.video_inputs(project, scene, shot, mode)  # refuses now, before queuing, if something is missing
         label = f"{video['title']} · shot {shot_number(video, sid)} · video"
         return self.jobs.submit("video", "video", pid, sid, label, self._reporting(self._video_job(pid, sid, mode)))
 
@@ -277,32 +284,50 @@ class Studio:
                 raise JobError(str(error)) from None
         return wrapped
 
-    def reference_images(self, project, scene, shot):
-        """The pictures a "from references" video is made from: (urls, references used, skipped).
-
-        Agnes must be able to open each picture, so only stills it generated can be used: this
-        shot's chosen still first (it is not in `used`), then the cast's and the scene's
-        reference photos that are generated stills.
-        """
-        known = {still["file"]: still["url"] for _, _, s in iter_shots(project) for still in s["stills"] if still.get("url")}
-        urls, used, skipped = [], [], 0
-        chosen = self._chosen_still_url(shot)
-        if chosen:
-            urls.append(chosen)
-        for ref in shot_references(project, scene)[0]:
-            url = known.get(ref["file"])
-            if not url:
-                skipped += 1
-            elif url not in urls and len(urls) < MAX_VIDEO_IMAGES:
-                urls.append(url)
-                used.append(ref)
-        return urls, used, skipped
-
-    @staticmethod
-    def _chosen_still_url(shot):
-        if shot["chosen"] is None or shot["chosen"] >= len(shot["stills"]):
+    def _still_file(self, shot, field):
+        """The local file of the shot's start ("chosen") or end still, as a data: URI, or None."""
+        index = shot[field]
+        if index is None or not 0 <= index < len(shot["stills"]):
             return None
-        return shot["stills"][shot["chosen"]].get("url")
+        return self._local(shot["stills"][index]["file"])
+
+    def _local(self, file):
+        """A project file as a data: URI. Agnes takes these anywhere it takes a link, and a
+        local file can't expire the way Agnes's own links do."""
+        try:
+            return data_uri(self.store.resolve_media(file))
+        except (Invalid, OSError):
+            raise Invalid("A picture or sound this video needs is missing. Remove it or choose another one.") from None
+
+    def video_inputs(self, project, scene, shot, mode):
+        """(start_video keyword arguments, prompt prefix naming the pictures and sounds, note for the
+        job). Raises Invalid with a reason the user can act on when an input is missing."""
+        if mode in ("start", "end", "start_end"):
+            start = self._still_file(shot, "chosen") if mode != "end" else None
+            end = self._still_file(shot, "end") if mode != "start" else None
+            if mode != "end" and not start:
+                raise Invalid("Make a still first, then animate it.")
+            if mode != "start" and not end:
+                raise Invalid("Choose an end still first: open a still and pick \"Set as end\".")
+            return {"first_frame": start, "last_frame": end}, "", ""
+        if mode == "reference":
+            images, phrases = [], []
+            own = self._still_file(shot, "chosen")
+            if own:
+                images.append(own)
+                phrases.append("<Picture 1> is this shot's own picture")
+            photos, left_photos = shot_references(project, scene, limit=MAX_VIDEO_IMAGES - len(images))
+            images += [self._local(ref["file"]) for ref in photos]
+            phrases += reference_phrases(photos, lambda n: f"<Picture {n}>", len(phrases) + 1)
+            sounds, left_sounds = shot_references(project, scene, limit=MAX_VIDEO_AUDIOS, kind="sound")
+            audios = [self._local(ref["file"]) for ref in sounds]
+            phrases += reference_phrases(sounds, lambda n: f"<Audio {n}>")
+            if not images and not audios:
+                raise Invalid("Make a still for this shot, or add a reference photo or sound to the project or scene.")
+            left = left_photos + left_sounds
+            note = f"Agnes takes {MAX_VIDEO_IMAGES} pictures and {MAX_VIDEO_AUDIOS} sounds; {left} were left out." if left else ""
+            return {"images": images, "audios": audios}, f"References: {'; '.join(phrases)}. ", note
+        return {}, "", ""  # text
 
     def _set_pending(self, pid, sid, pending):
         def change(project):
@@ -324,26 +349,22 @@ class Studio:
                 if not pending:
                     raise JobError("Nothing is waiting on Agnes for this shot.")
                 video_id, kind, seconds = pending["video_id"], pending["mode"], pending["seconds"]
+                seed = pending.get("seed")
+                kind = "start" if kind == "keyframe" else kind
             else:
-                seconds = shot_seconds(video, shot)
-                first_frame = self._chosen_still_url(shot) if mode == "keyframe" else None
-                prompt, images = compose_prompt(project, scene, shot, motion=True), ()
-                if mode == "reference":
-                    images, used, skipped = self.reference_images(project, scene, shot)
-                    if not images:
-                        raise JobError("There is no generated still to use as a reference.")
-                    own = len(images) - len(used)  # 1 if this shot has its own still, else 0
-                    phrases = ["<Picture 1> is this shot's own picture"] * own
-                    phrases += reference_phrases(used, lambda n: f"<Picture {n}>", own + 1)
-                    prompt = f"Reference pictures: {'; '.join(phrases)}. {prompt}"
-                    if skipped:
-                        job.say(f"{skipped} reference photo(s) were not made by Agnes, so it can't see them. Using {len(images)}.")
+                seconds, seed, kind = shot_seconds(video, shot), shot["seed"], mode
+                try:
+                    inputs, prefix, note = self.video_inputs(project, scene, shot, mode)
+                except Invalid as error:  # something changed since the job was queued
+                    raise JobError(str(error)) from None
+                if note:
+                    job.say(note)
+                prompt = prefix + compose_prompt(project, scene, shot, motion=True)
                 job.say("Asking Agnes's free video queue for a place")
-                video_id = agnes.start_video(prompt, seconds=seconds, ratio=video["ratio"],
-                                             first_frame=first_frame, images=images,
-                                             wait_minutes=QUEUE_WAIT_MINUTES)
-                kind = mode
-                self._set_pending(pid, sid, {"video_id": video_id, "mode": kind, "seconds": seconds, "since": now()})
+                video_id = agnes.start_video(prompt, seconds=seconds, ratio=video["ratio"], seed=seed,
+                                             wait_minutes=QUEUE_WAIT_MINUTES, **inputs)
+                self._set_pending(pid, sid, {"video_id": video_id, "mode": kind, "seconds": seconds, "seed": seed,
+                                             "since": now()})
 
             def on_status(status, progress, elapsed):  # the browser counts the time itself
                 job.say(f"Agnes is making the video: {status}" + (f" {progress}%" if progress is not None else ""), progress)
@@ -370,7 +391,7 @@ class Studio:
             def add(project):
                 target = locate(project, sid)[2]
                 if target:
-                    target["videos"].append({"file": rel, "at": now(), "mode": kind, "seconds": seconds})
+                    target["videos"].append({"file": rel, "at": now(), "mode": kind, "seconds": seconds, "seed": seed})
                     target["pending"] = None
 
             self.store.mutate(pid, add)

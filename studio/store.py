@@ -35,6 +35,12 @@ DEFAULT_STYLE = "Cinematic, natural skin texture, photorealistic"
 MEDIA_KINDS = {".png": "image", ".jpg": "image", ".jpeg": "image", ".mp4": "video", ".webm": "video"}
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_REFERENCES = 5  # the video model takes at most 5 reference images
+MAX_SOUNDS = 3  # and at most 3 reference sounds
+PHOTO_SUFFIXES = (".png", ".jpg", ".jpeg")
+SOUND_SUFFIXES = (".mp3", ".wav", ".m4a")
+# How a shot can be animated. "keyframe" (older pages and saved takes) means "start".
+VIDEO_MODES = ("start", "end", "start_end", "reference", "text")
+MAX_SEED = 2**31 - 1
 MAX_VIDEOS, MAX_SCENES, MAX_SHOTS = 12, 30, 200  # per project; shots across all videos
 ROLES = {  # what a reference photo is for, and how the prompt says so
     "face": "the person's face: keep this exact face and identity",
@@ -42,6 +48,7 @@ ROLES = {  # what a reference photo is for, and how the prompt says so
     "place": "the setting: use this place",
     "style": "the look and lighting to match",
     "other": "an extra reference",
+    "sound": "the sound: use this audio",  # the only role for a sound file
 }
 
 # Camera language. key: (label in the studio, words in the prompt). "" means "leave it to the prompt".
@@ -103,7 +110,8 @@ def new_id(prefix):
 
 def new_shot(shot_id, prompt="", framing="", movement=""):
     return {"id": shot_id, "prompt": prompt, "framing": framing, "movement": movement, "seconds": None,
-            "stills": [], "chosen": None, "videos": [], "take": None, "pending": None}
+            "stills": [], "chosen": None, "end": None, "seed": None, "mode": "start",
+            "videos": [], "take": None, "pending": None}
 
 
 def new_scene(scene_id, heading="", setting=""):
@@ -213,12 +221,13 @@ def reference_note(references, label):
     return "Reference images: " + "; ".join(phrases) + ". " if phrases else ""
 
 
-def shot_references(project, scene, limit=MAX_REFERENCES):
-    """(references for this shot, how many were left out): the cast first, then the scene's places,
-    at most `limit` of them (a still takes fewer than a video: see FREE_IMAGE_REFS)."""
+def shot_references(project, scene, limit=MAX_REFERENCES, kind="photo"):
+    """(references for this shot, how many were left out): the cast first, then the scene's,
+    only photos or only sounds (`kind`), at most `limit` of them (a still takes fewer than a
+    video: see FREE_IMAGE_REFS)."""
     combined = []
     for ref in project["references"] + scene["references"]:
-        if all(r["file"] != ref["file"] for r in combined):
+        if reference_kind(ref["file"]) == kind and all(r["file"] != ref["file"] for r in combined):
             combined.append(ref)
     return combined[:limit], max(0, len(combined) - limit)
 
@@ -227,6 +236,22 @@ def camera_key(words, table):
     """Map the writer's words ("Slow push-in") to a camera key, or "" if nothing matches."""
     lowered = (words or "").lower()
     return next((key for word, key in table if re.search(rf"\b{re.escape(word)}", lowered)), "")
+
+
+def sniff_sound(data):
+    """'mp3', 'wav' or 'm4a' from the first bytes of a file, else None."""
+    if data.startswith(b"ID3") or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0):
+        return "mp3"
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "wav"
+    if data[4:8] == b"ftyp":
+        return "m4a"
+    return None
+
+
+def reference_kind(file):
+    """'sound' for an audio file, else 'photo'."""
+    return "sound" if str(file).lower().endswith(SOUND_SUFFIXES) else "photo"
 
 
 def sniff_image(data):
@@ -377,20 +402,29 @@ class Store:
 
     # ---- edits from the browser -----------------------------------------------
 
-    def _references(self, incoming, field="reference photos"):
-        if not isinstance(incoming, list) or len(incoming) > MAX_REFERENCES:
-            raise Invalid(f"choose at most {MAX_REFERENCES} {field}")
+    def _references(self, incoming, field="references"):
+        """At most MAX_REFERENCES photos and MAX_SOUNDS sounds. A sound has the role "sound",
+        and only a sound may have it."""
+        if not isinstance(incoming, list) or len(incoming) > MAX_REFERENCES + MAX_SOUNDS:
+            raise Invalid(f"choose at most {MAX_REFERENCES} photos and {MAX_SOUNDS} sounds as {field}")
         refs = []
         for item in incoming:
             if not isinstance(item, dict) or item.get("role", "other") not in ROLES:
-                raise Invalid("a reference photo needs a file and a role")
+                raise Invalid("a reference needs a file and a role")
             path = self.resolve_media(item.get("file"))
-            if path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
-                raise Invalid("a reference must be a PNG or JPG image")
+            role, suffix = item.get("role", "other"), path.suffix.lower()
+            if role == "sound" and suffix not in SOUND_SUFFIXES:
+                raise Invalid("a sound must be an MP3, WAV or M4A file")
+            if role != "sound" and suffix not in PHOTO_SUFFIXES:
+                raise Invalid("a reference photo must be a PNG or JPG image" if suffix not in SOUND_SUFFIXES
+                              else "a sound file needs the role \"sound\"")
             rel = self.rel(path)
             if any(r["file"] == rel for r in refs):
-                raise Invalid("the same photo is listed twice")
-            refs.append({"file": rel, "role": item.get("role", "other")})
+                raise Invalid("the same file is listed twice")
+            refs.append({"file": rel, "role": role})
+        sounds = sum(1 for r in refs if r["role"] == "sound")
+        if len(refs) - sounds > MAX_REFERENCES or sounds > MAX_SOUNDS:
+            raise Invalid(f"choose at most {MAX_REFERENCES} photos and {MAX_SOUNDS} sounds as {field}")
         return refs
 
     @staticmethod
@@ -452,6 +486,16 @@ class Store:
                         shot["movement"] = s_item["movement"]
                     if "seconds" in s_item:
                         shot["seconds"] = seconds_value(s_item["seconds"], "shot length", allow_none=True)
+                    if "seed" in s_item:
+                        seed = s_item["seed"]
+                        if seed is not None and (not isinstance(seed, int) or isinstance(seed, bool)
+                                                 or not 0 <= seed <= MAX_SEED):
+                            raise Invalid(f"a seed is a whole number from 0 to {MAX_SEED}, or empty")
+                        shot["seed"] = seed
+                    if "mode" in s_item:
+                        if s_item["mode"] not in VIDEO_MODES:
+                            raise Invalid("unknown video mode")
+                        shot["mode"] = s_item["mode"]
                     shots.append(shot)
                 scene["shots"] = shots
                 scenes.append(scene)
@@ -575,16 +619,17 @@ class Store:
         found = []
         if self.refs.is_dir():
             for path in self.refs.iterdir():
-                if path.suffix.lower() in (".png", ".jpg", ".jpeg") and path.is_file():
-                    found.append({"path": self.rel(path), "name": path.name, "mtime": int(path.stat().st_mtime)})
+                if path.suffix.lower() in PHOTO_SUFFIXES + SOUND_SUFFIXES and path.is_file():
+                    found.append({"path": self.rel(path), "name": path.name, "kind": reference_kind(path.name),
+                                  "mtime": int(path.stat().st_mtime)})
         return sorted(found, key=lambda r: -r["mtime"])
 
     def save_reference(self, filename, data):
         if len(data) > MAX_UPLOAD:
-            raise Invalid("that image is larger than 10 MB")
-        kind = sniff_image(data)
+            raise Invalid("that file is larger than 10 MB")
+        kind = sniff_image(data) or sniff_sound(data)
         if not kind:
-            raise Invalid("only PNG and JPG images can be used as a reference")
+            raise Invalid("only PNG and JPG images, or MP3, WAV and M4A sounds, can be used as a reference")
         stem = re.sub(r"[^A-Za-z0-9_-]+", "-", Path(filename or "image").stem)[:30].strip("-") or "image"
         self.refs.mkdir(parents=True, exist_ok=True)
         path = self.refs / f"ref-{time.strftime('%Y%m%d-%H%M%S')}-{stem}.{kind}"
