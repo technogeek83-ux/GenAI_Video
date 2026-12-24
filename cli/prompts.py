@@ -1,9 +1,9 @@
 """Ask the Agnes text model to turn a shot script into image prompts.
 
-    python generate_prompts.py input\\briefs\\petals.md
+    python -m cli prompts input\\briefs\\petals.md
 
 Saves one prompt per shot to input/prompts/<script name>_shots.txt, ready to use with
-batch_images.py. An existing file is never overwritten.
+python -m cli images. An existing file is never overwritten.
 """
 
 import argparse
@@ -35,7 +35,7 @@ Rules:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate image prompts from a shot script.")
+    parser = argparse.ArgumentParser(prog="python -m cli prompts", description="Generate image prompts from a shot script.")
     parser.add_argument("script", type=Path, help="text or Markdown file describing the shots")
     args = parser.parse_args()
 

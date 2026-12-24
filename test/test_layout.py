@@ -19,12 +19,11 @@ ROOT = agnes.PROJECT
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 
 ALLOWED = {  # everything that may sit at the top of the project, and why
-    "README.md", "env_example.txt", "start_studio.bat",  # open these
-    "video_studio.py", "batch_images.py", "batch_videos.py", "generate_prompts.py",  # run these
-    "agnes", "cli", "studio", "web",  # code
-    "docs", "test", "input", "output",  # the rest
+    "README.md", ".env.example", "start_studio.bat",  # open these
+    "agnes", "cli", "studio",  # code: python -m cli ..., python -m studio
+    "setup", "docs", "test", "input", "output",  # the rest
 }
-IGNORED = {"__pycache__", ".git", ".gitignore", ".claude", ".venv"}
+IGNORED = {"__pycache__", ".git", ".gitignore", ".claude", ".venv", ".env"}
 KEEP = ".gitkeep"  # an empty file that keeps an empty folder in git
 
 
@@ -66,10 +65,22 @@ class LayoutTest(unittest.TestCase):
             rel = str(folder.relative_to(ROOT)).replace("/", "\\")
             self.assertIn(rel, README)
 
-    def test_batch_scripts_still_find_their_launchers(self):
-        for bat, script in (("generate_images.bat", "batch_images.py"), ("generate_videos.bat", "batch_videos.py")):
-            self.assertIn(script, (agnes.INPUT / bat).read_text(encoding="utf-8"))
-            self.assertTrue((ROOT / script).is_file())
+    def test_launchers_call_tools_that_exist(self):
+        from cli.__main__ import TOOLS
+        for bat, tool in (("generate_images.bat", "images"), ("generate_videos.bat", "videos")):
+            text = (agnes.INPUT / bat).read_text(encoding="utf-8")
+            self.assertIn(f"-m cli {tool}", text)
+            self.assertIn(tool, TOOLS)
+            self.assertIn("setup\\python.bat", text)
+        studio = (ROOT / "start_studio.bat").read_text(encoding="utf-8")
+        self.assertIn("-m studio", studio)
+        for helper in ("python.bat", "ffmpeg.bat"):
+            self.assertIn(f"setup\\{helper}", studio)
+            self.assertTrue((ROOT / "setup" / helper).is_file())
+        self.assertTrue((ROOT / "studio" / "web" / "index.html").is_file())
+
+    def test_the_example_settings_file_is_kept_by_git(self):
+        self.assertIn("!.env.example", (ROOT / ".gitignore").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

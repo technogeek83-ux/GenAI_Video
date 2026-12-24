@@ -237,13 +237,13 @@ class StudioTest(unittest.TestCase):
         self.assertTrue({"192x192", "512x512"} <= sizes)  # what browsers need before they offer "Install"
 
     def test_the_launcher_finds_a_running_studio(self):
-        import video_studio
-        self.assertTrue(video_studio.running_studio(self.port))
-        self.assertFalse(video_studio.running_studio(self.fake.server_port))  # something else answers there
+        from studio.launch import running_studio
+        self.assertTrue(running_studio(self.port))
+        self.assertFalse(running_studio(self.fake.server_port))  # something else answers there
         with socket.socket() as spare:
             spare.bind(("127.0.0.1", 0))
             free = spare.getsockname()[1]
-        self.assertFalse(video_studio.running_studio(free))  # nothing answers there
+        self.assertFalse(running_studio(free))  # nothing answers there
 
     def test_reference_upload_checks_the_file(self):
         self.assertEqual(self.call("POST", "/api/references", raw=b"not an image", headers={"X-Filename": "a.png"})[0], 400)

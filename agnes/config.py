@@ -13,7 +13,7 @@ from .errors import ConfigError
 PROJECT = Path(__file__).resolve().parent.parent
 INPUT = PROJECT / "input"
 PROMPTS = INPUT / "prompts"  # prompt files, one prompt per line
-BRIEFS = INPUT / "briefs"  # story scripts for generate_prompts.py
+BRIEFS = INPUT / "briefs"  # story scripts for python -m cli prompts
 REFERENCES = INPUT / "references"  # face reference photos
 OUTPUT = PROJECT / "output"  # studio projects, one folder each
 BATCH = OUTPUT / "batch"  # results of the command-line tools, one folder per prompt file

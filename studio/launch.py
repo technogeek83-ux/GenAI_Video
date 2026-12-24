@@ -1,8 +1,8 @@
 """Start Video Studio, a local web app for making videos with the free Agnes models.
 
-    python video_studio.py               opens the studio in its own app window
-    python video_studio.py --tab         opens it in a normal browser tab instead
-    python video_studio.py --port 9000 --no-browser
+    python -m studio                     opens the studio in its own app window
+    python -m studio --tab               opens it in a normal browser tab instead
+    python -m studio --port 9000 --no-browser
 
 The app window is Microsoft Edge in app mode: no tabs or address bar, its own
 taskbar icon. If the studio is already running, this just opens another window onto it.
@@ -131,7 +131,3 @@ def main():
         studio.stop()
         server.server_close()
 
-
-if __name__ == "__main__":
-    sys.stdout.reconfigure(errors="replace")
-    main()

@@ -1,6 +1,6 @@
 """Generate images with a free Agnes model from prompts stored in text files.
 
-    python batch_images.py input\\prompts\\sportswear.txt [more.txt ...]
+    python -m cli images input\\prompts\\sportswear.txt [more.txt ...]
 
 Or drag one or more .txt files onto input\\generate_images.bat in File Explorer.
 
@@ -10,7 +10,7 @@ adds new images without overwriting old ones.
 
 To keep the same person across images, pass a reference picture:
 
-    python batch_images.py --ref face.png input\\prompts\\sportswear.txt
+    python -m cli images --ref face.png input\\prompts\\sportswear.txt
 
 Use --ref up to 3 times to give several references (a face, an outfit...). Agnes charges
 for a 4th, so the tool refuses more.
@@ -30,7 +30,7 @@ PAUSE = 10  # seconds between requests, to stay inside free rate limits
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate images from prompt text files.")
+    parser = argparse.ArgumentParser(prog="python -m cli images", description="Generate images from prompt text files.")
     parser.add_argument("files", nargs="+", type=Path, help="text files with one prompt per line")
     parser.add_argument("--ref", type=Path, action="append", default=[],
                         help=f"PNG or JPG to base every image on (up to {FREE_IMAGE_REFS}, the free limit; "

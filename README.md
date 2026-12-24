@@ -17,7 +17,7 @@ If winget cannot install Python, install it yourself from https://www.python.org
 *Add python.exe to PATH*) and double-click `start_studio.bat` again.
 
 The key is read from `.env` in this folder, then `.env` in the folder above (older setups), then
-the `AGNES_API_KEY` environment variable. `env_example.txt` shows the format. It stays on the
+the `AGNES_API_KEY` environment variable. `.env.example` shows the format. It stays on the
 server side and is never sent to the browser.
 
 ## Start
@@ -25,7 +25,7 @@ server side and is never sent to the browser.
 Double-click `start_studio.bat`. The studio opens in its own Microsoft Edge app window (no
 tabs or address bar), at http://127.0.0.1:8765. Keep the black window
 open while you work; closing it stops the studio. Starting it again while it runs just opens
-another window onto the same studio. From a terminal: `python video_studio.py`
+another window onto the same studio. From a terminal in this folder: `python -m studio`
 (add `--tab` for a normal browser tab).
 
 To install it like an app, with a Start menu entry: in Edge open *⋯ → Apps → Install this site
@@ -49,7 +49,7 @@ camera move (videos only), look, then the wardrobe, worded so the outfit stays t
 1. **Bible**: describe who is in it, what they wear and the look; add cast photos if you have them.
 2. **Write with AI**: describe the video's idea. The text model breaks it into scenes and shots, with framing and camera moves. *Write shots* on a scene rewrites just that scene.
 3. **Stills**: *Make still* for a shot, *Make stills* for a scene, or *Make all stills*. Make as many versions as you like and pick one.
-4. **Animate**: *Animate still* turns the chosen still into a take. *Video from text* skips the still. Make several takes and choose *Use this take in the cut*.
+4. **Animate**: *Make video* turns a shot into a take. Its menu picks how: from the start still (marked S), from a start to an end still (E), ending on a still, from reference photos and sounds, or from the text alone; the line under it says exactly what is sent. A seed repeats a look. Make several takes and choose *Use this take in the cut*.
 5. **Timeline**: the strip above the scenes shows every shot by length: green has a take, purple a still, amber is being made.
 6. **Export cut** (needs ffmpeg): joins the chosen take of every shot, in scene order, into `export\<video>-<time>.mp4`.
 7. **Library**: everything under `output\`, with preview and download.
@@ -67,14 +67,15 @@ you restart.
 |---|---|
 | `input\` | Everything you give the tools. The two `.bat` files here are drag-and-drop launchers |
 | `input\prompts\` | Prompt files, one prompt per line (`<topic>.txt`) |
-| `input\briefs\` | Story scripts that `generate_prompts.py` turns into prompt files |
+| `input\briefs\` | Story scripts that `python -m cli prompts` turns into prompt files |
 | `input\references\` | Reference photos: faces, outfits, places (studio uploads land here) |
 | `input\_archive\` | Old versions kept out of the way |
 | `output\<project>\` | A studio project: `project.json`, `images\`, `videos\`, `export\` |
 | `output\batch\<name>\` | Results of the command-line tools, one folder per prompt file |
 | `output\_trash\` | Deleted projects (move one back to restore it) |
-| `docs\` | Plans and the reorganization log |
+| `docs\` | Agnes API notes and the current design; `docs\history\` holds past plans and the reorganization log |
 | `test\` | Free offline tests. `test\live\` holds the ones that call Agnes |
+| `setup\` | `python.bat` and `ffmpeg.bat`: install Python and ffmpeg with winget when missing (the `.bat` launchers call them) |
 
 Naming: prompt files `<topic>.txt`; results `<name>_NN_<timestamp>.<ext>`. Folder paths are defined once,
 in `agnes\config.py`; `python test\test_layout.py` fails if the layout drifts.
@@ -84,19 +85,20 @@ in `agnes\config.py`; `python test\test_layout.py` fails if the layout drifts.
 | Folder | Role |
 |---|---|
 | `agnes\` | The Agnes service: `Agnes` client (text, image, video, download), settings, errors. Depends on nothing else here |
-| `cli\` | The command-line tools. Use `agnes` only |
-| `studio\` | The web app: `app.py` workflows, `store.py` projects, `jobs.py` background jobs, `server.py` HTTP. Uses `agnes` only |
-| `web\` | Browser pages |
+| `cli\` | The command-line tools, run as `python -m cli <tool>`. Use `agnes` only |
+| `studio\` | The web app, run as `python -m studio`: `launch.py` start-up, `app.py` workflows, `store.py` projects, `jobs.py` background jobs, `server.py` HTTP, `web\` the browser pages (`web\js\` the scripts). Uses `agnes` only |
 
-The `.py` files in the project root are thin entry points. More in `docs\backend-plan.md` and `docs\studio-structure-plan.md`.
+More in `docs\history\backend-plan.md` and `docs\history\studio-structure-plan.md`.
 
-## Command-line scripts (still work)
+## Command-line tools
 
-| Script | Use |
+Run from this folder. Add `--help` after the tool for its options.
+
+| Command | Use |
 |---|---|
-| `batch_images.py` | Images from prompt files (drag onto `input\generate_images.bat`) |
-| `batch_videos.py` | Videos from prompt files (drag onto `input\generate_videos.bat`). `--first`/`--last` start or end on a picture, `--image` (up to 5) and `--audio` (up to 3) add references, `--seed` repeats a look; `--dry-run` shows what would be sent |
-| `generate_prompts.py` | Turn a script in `input\briefs\` into a prompt file in `input\prompts\` |
+| `python -m cli images` | Images from prompt files (drag onto `input\generate_images.bat`) |
+| `python -m cli videos` | Videos from prompt files (drag onto `input\generate_videos.bat`). `--first`/`--last` start or end on a picture, `--image` (up to 5) and `--audio` (up to 3) add references, `--seed` repeats a look; `--dry-run` shows what would be sent |
+| `python -m cli prompts` | Turn a script in `input\briefs\` into a prompt file in `input\prompts\` |
 
 ## Tests
 

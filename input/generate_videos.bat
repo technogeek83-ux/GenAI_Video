@@ -6,6 +6,9 @@ if "%~1"=="" (
     pause
     exit /b
 )
-call "%~dp0..\cli\python.bat" || (pause & exit /b 1)
-%PY% "%~dp0..\batch_videos.py" %*
+call "%~dp0..\setup\python.bat" || (pause & exit /b 1)
+rem python -m needs the project folder; dragged files arrive as full paths.
+pushd "%~dp0.."
+%PY% -m cli videos %*
+popd
 pause

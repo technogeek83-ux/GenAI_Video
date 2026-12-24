@@ -1,6 +1,7 @@
 # Secrets (the real key lives one folder up, but never commit one by accident)
 .env
 .env.*
+!.env.example
 *.key
 
 # User data: prompts, briefs, reference photos, archives

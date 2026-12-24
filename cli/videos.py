@@ -1,6 +1,6 @@
 """Generate videos with the free Agnes video model from prompts in text files.
 
-    python batch_videos.py input\\prompts\\petals_video.txt [more.txt ...]
+    python -m cli videos input\\prompts\\petals_video.txt [more.txt ...]
 
 Or drag one or more .txt files onto input\\generate_videos.bat in File Explorer.
 
@@ -83,7 +83,7 @@ def readable(payload):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate videos from prompt text files.")
+    parser = argparse.ArgumentParser(prog="python -m cli videos", description="Generate videos from prompt text files.")
     parser.add_argument("files", nargs="+", type=Path, help="text files with one prompt per line")
     parser.add_argument("--seconds", type=int, choices=range(4, 13), default=5, metavar="4-12",
                         help="length of each video (default 5)")

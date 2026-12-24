@@ -1,4 +1,4 @@
-"""The studio's local web server: a JSON API plus the files in web/.
+"""The studio's local web server: a JSON API plus the files in studio/web/.
 
 It only listens on 127.0.0.1 and rejects requests that did not come from the
 studio's own pages, so other websites open in your browser can't drive it.
@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .errors import Busy, Invalid, NotFound, Stale
 
-WEB = Path(__file__).resolve().parent.parent / "web"
+WEB = Path(__file__).resolve().parent / "web"
 MAX_JSON = 1024 * 1024
 MAX_BODY = 11 * 1024 * 1024  # an uploaded image, plus headroom
 
