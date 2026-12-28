@@ -6,6 +6,30 @@ How to write prompts for AI video models, merged from the official guides of Goo
 
 Brief the model like a camera crew that has never seen your storyboard: one shot, concrete details, and a clear job for every reference.
 
+## Agnes free tier: what changes
+
+AgnesAI's video model, `agnes-video-2.5-flash`, is free during Agnes's promotion. It sets these limits, from [agnes/client.py](../agnes/client.py), [studio/store.py](../studio/store.py) and the live tests in [agnes-api-notes.md](agnes-api-notes.md):
+
+| | Free tier |
+|---|---|
+| Resolution | 720P only (1280×720 at 16:9) |
+| Length | 4–12 seconds. A 5 s request came back 4.48 s, so leave the action a little slack |
+| Aspect ratio | 16:9, 9:16, 4:3, 3:4, 1:1, 21:9. With start/end frames, the video takes the picture's shape instead |
+| Reference tags | `<Picture 1>`…`<Picture 5>` and `<Audio 1>`…`<Audio 3>`, numbered in upload order. Not `@Image1` |
+| Reference pictures | Up to 5 for a video. Stills: up to 3 free (the 4th and later cost money, so Studio never sends them) |
+| Reference sounds | Up to 3 (mp3, wav, m4a) |
+| Modes | One per shot: **text**, **keyframe** (start and/or end frame) or **reference** (pictures and/or sounds). Frames and references can't be mixed |
+| Sound | In testing, a video with no reference sound came back silent. Assume the Sound section does nothing unless you attach `<Audio N>` |
+| Seed | 0 to 2,147,483,647 |
+| Speed | The free queue is often full (HTTP 503), worst in the UTC+8 afternoon and evening. Getting a clip accepted took 6–11 minutes in testing |
+
+**What that means for prompts:**
+- **Each try is slow, so get the prompt right before sending.** Run the checklist. Explore with stills first: they're quicker and work as start frames later.
+- **Pick the mode first, because it decides the template.** Keyframe → the short template. Reference → the full template with `<Picture N>` roles. Text → the full template with no tags.
+- **For a character who must match, and a set camera path, choose one.** Keyframe mode holds the path and the look of the start picture. Reference mode holds identity across shots. To get both, make a still with the character references first (up to 3 free), then use it as the start frame.
+- **Sound comes from `<Audio N>`.** Give each sound a job, like the pictures: "<Audio 1> as the ambient wind under the whole shot". Without one, write no Sound section; the clip will be silent anyway.
+- **Chain shots through frames.** Save the last frame of one clip and use it as the next clip's start frame.
+
 ## The template
 
 Write the sections in this order. Put what matters most first: in community testing, models follow the first few instructions reliably and start dropping later ones.
@@ -13,9 +37,9 @@ Write the sections in this order. Put what matters most first: in community test
 ```
 Format:     10 s, 16:9, one continuous shot, no cuts.
 Camera:     Start [framing + position]. [One main move], ending on [final view].
-Subject:    [Who/what], from @Image1 (face) and @Image2 (outfit, build).
+Subject:    [Who/what], from <Picture 1> (face) and <Picture 2> (outfit, build).
 Action:     [1–2 concrete beats, in order].
-Scene:      [Place], from @Image3. [The 2–3 details that matter].
+Scene:      [Place], from <Picture 3>. [The 2–3 details that matter].
 Look:       [Lighting], [lens/depth of field], [3–5 colours], [film style].
 Sound:      Ambient: [...]. SFX: [...]. Dialogue: [...] / no dialogue. Music: [...] / no music.
 Keep clean: [What the frame must stay free of, e.g. "clean frame, no on-screen text"].
@@ -67,19 +91,19 @@ Leave out any section that doesn't apply. **Short or full?** The guides disagree
 ## Reference images
 
 ### Give every reference one job
-A bare `@Image1` with no role is the most common failure (Seedance). Say what each image is for:
+A bare `<Picture 1>` (Seedance: `@Image1`) with no role is the most common failure (Seedance). Say what each image is for:
 
 | Role | Example wording |
 |---|---|
-| Face / identity | the man's face from @Image1 |
-| Outfit / body | his clothes and build from @Image2 |
-| Location | the study from @Image3 |
-| Prop | the crystal ball on the desk from @Image4 |
-| Style | match the colour and grain of @Image5 |
-| First / last frame | @Image1 as the first frame |
-| Camera move (video ref) | follow the camera move in @Video1 only |
+| Face / identity | the man's face from <Picture 1> |
+| Outfit / body | his clothes and build from <Picture 2> |
+| Location | the study from <Picture 3> |
+| Prop | the crystal ball on the desk from <Picture 4> |
+| Style | match the colour and grain of <Picture 5> |
+| Sound | <Audio 1> as the ambient wind under the whole shot |
 
-- Number references in upload order. Seedance numbers images, videos and audio separately (@Image1, @Video1, @Audio1).
+- Number references in upload order. Agnes numbers pictures and sounds separately (`<Picture 1>`, `<Audio 1>`). Other models use their own tags, such as Seedance's `@Image1`.
+- On Agnes, start and end frames aren't tagged references. They're a separate mode (see above).
 - Attach logos and exact objects as images instead of describing them.
 - Still describe the key look in words ("short black hair, red jacket"). Image and text together hold better than either alone.
 - If a face keeps drifting, put the face, outfit and pose into **one combined reference sheet** and use that instead (Seedance).
@@ -114,7 +138,8 @@ For other models, generate one shot per clip and cut them together.
 ## Before you generate
 - [ ] One shot, one main camera move, with a start and an end
 - [ ] One or two actions, each with an end point
-- [ ] Every `@Image` has a job
+- [ ] Every `<Picture N>` and `<Audio N>` has a job
+- [ ] Agnes: one mode only (text, keyframe or reference), 4–12 s
 - [ ] Image-to-video: no redescribing the picture
 - [ ] Sound says what's there *and* "no music / no dialogue" if meant
 - [ ] Duration, ratio and resolution set in the settings, not only the text
@@ -135,22 +160,21 @@ Prompt-length limits come from third-party testing, not the official guides. Che
 
 ## Example
 
-The prompt from the "Muse Video 2" tutorial, rewritten into this template:
+The prompt from the "Muse Video 2" tutorial, rewritten for Agnes. It uses reference mode (5 pictures, 1 sound), so it can't also have a start frame. The original's chair creak and breathing would need their own sound files, as `<Audio 2>` and `<Audio 3>`:
 
 ```
 Format:     10 s, 16:9, one continuous shot, no cuts.
 Camera:     Start at a front three-quarter angle on the desk. Arc slowly behind the
             man, over his shoulder, and push into the crystal ball, ending on the
             town inside.
-Subject:    A man, face from @Image1, clothes and build from @Image2.
+Subject:    A man, face from <Picture 1>, clothes and build from <Picture 2>.
 Action:     He leans slowly toward the crystal ball and keeps looking at it.
-Scene:      The study from @Image3. Large dark-blue wooden window on the left wall,
-            snow falling outside. Crystal ball on the desk from @Image4; inside it,
-            the town from @Image5 at night in snow, one window lit yellow.
+Scene:      The study from <Picture 3>. Large dark-blue wooden window on the left wall,
+            snow falling outside. Crystal ball on the desk from <Picture 4>; inside it,
+            the town from <Picture 5> at night in snow, one window lit yellow.
 Look:       Live-action, cinematic. Late night, warm yellow desk lamp, cold blue
             snow light from the window, shallow depth of field.
-Sound:      Ambient: faint wind. SFX: a wooden chair creaks softly; quiet breathing.
-            No dialogue. No music.
+Sound:      <Audio 1> as faint wind under the whole shot. No dialogue. No music.
 Keep clean: Clean frame, no subtitles or on-screen text.
 ```
 
