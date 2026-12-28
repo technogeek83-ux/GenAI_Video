@@ -28,5 +28,6 @@ __pycache__/
 .idea/
 Thumbs.db
 .DS_Store
-.claude/
+.claude/*
+!.claude/skills/
 .superpowers/
