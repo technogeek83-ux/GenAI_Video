@@ -15,6 +15,17 @@ function bindGlobal() {
     $("#jobsButton").setAttribute("aria-expanded", String(state.trayOpen));
   });
   $("#closeTray").addEventListener("click", () => $("#jobsButton").click());
+  // Tab in an empty box that has a suggestion (data-suggest) types the suggestion in, the way
+  // an editor accepts autocomplete. With text in the box, Tab moves on as usual.
+  document.addEventListener("keydown", (event) => {
+    const box = event.target;
+    if (event.key !== "Tab" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+    if (!box.matches || !box.matches("input[data-suggest], textarea[data-suggest]") || box.value !== "" || box.readOnly || box.disabled) return;
+    event.preventDefault();
+    box.value = box.dataset.suggest.slice(0, box.maxLength > 0 ? box.maxLength : undefined);
+    box.setSelectionRange(box.value.length, box.value.length);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }, true);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && state.trayOpen && !document.querySelector("dialog[open]")) $("#jobsButton").click();
   });

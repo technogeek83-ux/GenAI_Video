@@ -41,6 +41,7 @@ PHOTO_SUFFIXES = (".png", ".jpg", ".jpeg")
 SOUND_SUFFIXES = (".mp3", ".wav", ".m4a")
 # How a shot can be animated. "keyframe" (older pages and saved takes) means "start".
 VIDEO_MODES = ("start", "end", "start_end", "reference", "text")
+MAX_VIDEO_PROMPT = 2500  # characters in a written video prompt
 MAX_VIDEOS, MAX_SCENES, MAX_SHOTS = 12, 30, 200  # per project; shots across all videos
 ROLES = {  # what a reference photo is for, and how the prompt says so
     "face": "the person's face: keep this exact face and identity",
@@ -111,6 +112,7 @@ def new_id(prefix):
 def new_shot(shot_id, prompt="", framing="", movement=""):
     return {"id": shot_id, "prompt": prompt, "framing": framing, "movement": movement, "seconds": None,
             "stills": [], "chosen": None, "start_frame": None, "end_frame": None, "seed": None, "mode": "start",
+            "video_prompt": "", "video_prompt_mode": None,  # a prompt the AI wrote (and the user may edit), and its mode
             "videos": [], "take": None, "pending": None}
 
 
@@ -217,6 +219,16 @@ def compose_prompt(project, scene, shot, motion=False):
     if outfit:
         result += f". Outfit, exactly the same design in every shot: {outfit}"
     return result + "." if result else ""
+
+
+def video_prompt_for(project, scene, shot, mode):
+    """(text, source) for a video in this mode: the shot's own video prompt when the AI wrote it for
+    this mode, or the user typed it (no mode) ("written"); else the built one ("built", or "stale"
+    when the AI wrote one for another mode)."""
+    written = shot.get("video_prompt", "").strip()
+    if written and shot.get("video_prompt_mode") in (None, mode):
+        return written, "written"
+    return compose_prompt(project, scene, shot, motion=True), "stale" if written else "built"
 
 
 def reference_phrases(references, label, first=1):
@@ -510,6 +522,10 @@ class Store:
                         if s_item["mode"] not in VIDEO_MODES:
                             raise Invalid("unknown video mode")
                         shot["mode"] = s_item["mode"]
+                    if "video_prompt" in s_item:  # the mode it was written for is set only by the writer job
+                        shot["video_prompt"] = text(s_item["video_prompt"], "video prompt", MAX_VIDEO_PROMPT)
+                        if not shot["video_prompt"]:
+                            shot["video_prompt_mode"] = None
                     shots.append(shot)
                 scene["shots"] = shots
                 scenes.append(scene)

@@ -9,9 +9,9 @@ from agnes import HOST, Agnes, AgnesError, ConfigError, VideoFailed, data_uri, l
 from . import export
 from .errors import Cancelled, Invalid, JobError, NotFound
 from .jobs import JobManager
-from .store import (FRAMING_WORDS, FRAMINGS, MOVEMENT_WORDS, MOVEMENTS, camera_key, chosen_take, compose_prompt,
-                    iter_shots, locate, now, project_stills, reference_note, reference_phrases, shot_number, shot_references,
-                    shot_seconds, video_of, VIDEO_MODES)
+from .store import (FRAMING_WORDS, FRAMINGS, MAX_VIDEO_PROMPT, MOVEMENT_WORDS, MOVEMENTS, camera_key, chosen_take,
+                    compose_prompt, iter_shots, locate, now, project_stills, reference_note, reference_phrases, shot_number,
+                    shot_references, shot_seconds, video_of, video_prompt_for, VIDEO_MODES)
 
 QUEUE_WAIT_MINUTES = 60
 QUEUE_RETRY_SECONDS = 5  # how often to ask again while the free video queue is full
@@ -40,6 +40,50 @@ Rules:
 - Do NOT repeat the setting in every shot; the scene line carries it.
 - Vary the framing like an editor would: open a scene wide, then move closer for emotion,
   and cut to details. Keep the movement motivated and gentle; AI video favours slow moves."""
+
+
+# How each video mode reaches Agnes, for the prompt writer.
+MODE_BRIEFS = {
+    "start": "keyframe: the start frame is a picture the video begins on. It already shows the subject, place and look.",
+    "end": "keyframe: the end frame is a picture the video must finish on.",
+    "start_end": "keyframe: the video begins on the start frame and finishes on the end frame.",
+    "reference": "reference: the pictures and sounds listed under References are given to the model.",
+    "text": "text: no pictures or sounds, only this prompt.",
+}
+
+PROMPT_INSTRUCTIONS = f"""You write one prompt for Agnes's video model (agnes-video-2.5-flash) for one shot.
+Brief it like a camera crew that has never seen the storyboard: one shot, concrete details.
+
+Reply with the prompt only: labelled lines exactly as below, no title, no commentary, no code fences.
+Leave out any line that has nothing to say. At most {MAX_VIDEO_PROMPT} characters.
+
+For text and reference modes:
+Format: <seconds> s, <ratio>, one continuous shot, no cuts.
+Camera: Start <framing and position>. <One main move>, ending on <final view>.
+Subject: <who or what; name each reference picture's job, e.g. "face from <Picture 2>">
+Action: <one or two concrete beats in order, each with an end point>
+Scene: <the place and the 2 or 3 details that carry the shot>
+Look: <light source and colour, lens and depth of field, 3 to 5 colours, film style>
+Sound: <only if sounds are listed: "<Audio 1> as ...". Then "No dialogue. No music." unless asked>
+Keep clean: <what the frame stays free of, e.g. no on-screen text>
+
+For keyframe modes (start, end, start_end), the frames set the look, so write only:
+Format: <seconds> s, one continuous shot, no cuts.
+Camera: <one main move joining the frames, with a start and an end>
+Action: <what moves, and how it ends>
+Keep clean: <...>
+
+Rules:
+- One main camera move per shot, tied to the subject, in real camera words (push in, pull out,
+  pan, tilt, tracking, orbit, crane, handheld, locked-off). Use the shot's camera move if given.
+- Motion must be concrete ("takes three steps and stops at the window", not "moves") and must end.
+  The clip is short: no more than fits in the given seconds.
+- Use the tags exactly as listed, <Picture N> and <Audio N>. Never invent a tag or use @Image.
+- Keyframe modes: do not redescribe the frames; describe motion and camera only. Never write a
+  Sound line: in keyframe mode the clip has no sound.
+- With no sounds listed, write no Sound line: the clip will be silent anyway.
+- Keep the character's look and outfit exactly as given; repeat the outfit's key words.
+- Phrase exclusions as what should be there ("a quiet empty street"), not a list of "no"s."""
 
 
 class Studio:
@@ -89,7 +133,8 @@ class Studio:
         """The project as the browser sees it, with each shot's full prompts added."""
         for _, scene, shot in iter_shots(project):
             shot["full_prompt"] = compose_prompt(project, scene, shot)
-            shot["motion_prompt"] = compose_prompt(project, scene, shot, motion=True)
+            mode = "start" if shot["mode"] == "keyframe" else shot["mode"]
+            shot["motion_prompt"], shot["prompt_source"] = video_prompt_for(project, scene, shot, mode)
         return project
 
     def status(self):
@@ -215,6 +260,57 @@ class Studio:
         if leftovers:
             prompt = ". ".join(leftovers + [prompt])
         return {"prompt": prompt[:4000], "framing": framing, "movement": movement}
+
+    def start_prompt(self, pid, sid, mode):
+        """Have the text model write the shot's video prompt for this mode, following the
+        video prompt guide (docs/video-prompt-guide.md). The result goes into the shot, where
+        the user can edit it; Make video uses it while the shot stays in that mode."""
+        project, video, scene, shot = self.require_shot(pid, sid)
+        mode = "start" if mode == "keyframe" else mode
+        if mode not in VIDEO_MODES:
+            raise Invalid("unknown video mode")
+        if not shot["prompt"].strip():
+            raise Invalid("Describe this moment first, then write the video prompt.")
+        _, prefix, _ = self.video_inputs(project, scene, shot, mode)  # refuses a mode that can't run yet
+        story = project["story"]
+        framing = FRAMINGS.get(shot["framing"], FRAMINGS[""])[1]
+        movement = MOVEMENTS.get(shot["movement"], MOVEMENTS[""])[1]
+        lines = [f"Mode: {MODE_BRIEFS[mode]}",
+                 f"Seconds: {shot_seconds(video, shot)}. Ratio: {video['ratio']}.",
+                 f"Character: {story['character'][:1500] or 'not specified'}",
+                 f"Outfit: {(scene['outfit'] or story['outfit'])[:1500] or 'not specified'}",
+                 f"Look: {story['style'][:500] or 'cinematic'}",
+                 f"Scene: {scene['heading'] or 'untitled'}" + (f" | {scene['setting'][:1500]}" if scene["setting"] else ""),
+                 f"The moment: {shot['prompt'][:4000]}",
+                 f"Framing: {framing or 'your choice'}. Camera move: {movement or 'your choice'}."]
+        if prefix:
+            lines.append(prefix.strip())
+        if mode in ("start", "start_end"):
+            lines.append("Start frame: given (a still of this moment).")
+        if mode in ("end", "start_end"):
+            lines.append("End frame: given.")
+        request = "\n".join(lines)
+        label = f"{video['title']} · shot {shot_number(video, sid)} · write prompt"
+
+        def run(job):
+            job.say("The text model is writing the video prompt")
+            reply = self.client(job).chat(PROMPT_INSTRUCTIONS, request, max_tokens=1500)
+            written = reply.strip().strip("`").strip()
+            if not written:
+                raise JobError("The text model did not return a prompt. Please try again.")
+            job.check()
+
+            def put(project):
+                target = locate(project, sid)[2]
+                if not target:
+                    raise JobError("That shot was removed.")
+                target["video_prompt"] = written[:MAX_VIDEO_PROMPT]
+                target["video_prompt_mode"] = mode
+
+            self.store.mutate(pid, put)
+            return {"mode": mode, "length": len(written)}
+
+        return self.jobs.submit("prompt", "light", pid, sid, label, self._reporting(run))
 
     def start_still(self, pid, sid):
         project, video, _, _ = self.require_shot(pid, sid)
@@ -374,7 +470,10 @@ class Studio:
                     raise JobError(str(error)) from None
                 if note:
                     job.say(note)
-                prompt = prefix + compose_prompt(project, scene, shot, motion=True)
+                written, source = video_prompt_for(project, scene, shot, mode)
+                if source == "stale":
+                    job.say("The written prompt is for another mode, so the built prompt is used. Write prompt again for this mode.")
+                prompt = prefix + written
                 job.say("Asking Agnes's free video queue for a place")
                 video_id = agnes.start_video(prompt, seconds=seconds, ratio=video["ratio"], seed=seed,
                                              wait_minutes=QUEUE_WAIT_MINUTES, **inputs)

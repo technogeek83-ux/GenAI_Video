@@ -230,6 +230,10 @@ def make_video(h, pid, sid, query):
     h.send_json(202, h.studio.start_video(pid, sid, h.read_json().get("mode", "keyframe")).public())
 
 
+def write_prompt(h, pid, sid, query):
+    h.send_json(202, h.studio.start_prompt(pid, sid, h.read_json().get("mode", "start")).public())
+
+
 def choose(h, pid, sid, query):
     body = h.read_json()
     h.send_json(200, h.studio.choose(pid, sid, body.get("kind", "still"), body.get("index"), body.get("file")))
@@ -286,6 +290,7 @@ ROUTES = [
     ("POST", rf"/api/projects/{ID}/write", write_shots),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/still", make_still),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/video", make_video),
+    ("POST", rf"/api/projects/{ID}/shots/{SHOT}/prompt", write_prompt),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/choose", choose),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/remove", remove_media),
     ("POST", rf"/api/projects/{ID}/videos/{VIDEO}/export", export_movie),

@@ -61,7 +61,7 @@ const runtimeOf = (v, shots) => shots.reduce((sum, s) => sum + lengthOf(v, s), 0
 const takeOf = (shot) => (shot.videos.length ? (shot.take != null && shot.take < shot.videos.length ? shot.take : shot.videos.length - 1) : null);
 
 const emptyShot = (fields = {}) => ({
-  id: newId("s"), prompt: "", framing: "", movement: "", seconds: null, seed: null, mode: "start",
+  id: newId("s"), prompt: "", framing: "", movement: "", seconds: null, seed: null, mode: "start", video_prompt: "", video_prompt_mode: null,
   stills: [], chosen: null, start_frame: null, end_frame: null, videos: [], take: null, pending: null, ...fields,
 });
 

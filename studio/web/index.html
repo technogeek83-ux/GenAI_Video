@@ -126,7 +126,7 @@
 <dialog id="newDialog" aria-labelledby="newTitle">
   <form method="dialog" id="newForm" class="dialog">
     <h2 id="newTitle">New project</h2>
-    <label class="field"><span>Name</span><input id="newName" maxlength="120" placeholder="Petals" autocomplete="off" required></label>
+    <label class="field"><span>Name</span><input id="newName" maxlength="120" placeholder="Petals  (Tab to use)" data-suggest="Petals" autocomplete="off" required></label>
     <label class="field"><span>Shape</span><select id="newRatio"></select></label>
     <div class="dialog-actions">
       <button id="newCancel" type="button" class="btn">Cancel</button>
@@ -196,7 +196,7 @@
       <summary><h2>Project bible</h2><span class="hint">Who is in it, what they wear and how it looks. Every shot inherits this.</span></summary>
       <div class="story-grid">
         <div class="look">
-          <label class="field"><span>Character <em>in every shot</em></span><textarea class="character-input" rows="2" maxlength="1500" placeholder="An adult woman, 25, long black hair with wispy bangs"></textarea></label>
+          <label class="field"><span>Character <em>in every shot</em></span><textarea class="character-input" rows="2" maxlength="1500" placeholder="An adult woman, 25, long black hair with wispy bangs  (Tab to use)" data-suggest="An adult woman, 25, long black hair with wispy bangs"></textarea></label>
           <label class="field"><span>Wardrobe <em>same design in every shot</em></span><textarea class="outfit-input" rows="2" maxlength="1500" placeholder="Leave empty and the AI will design one"></textarea></label>
           <div class="pair">
             <label class="field"><span>Look</span><input class="style-input" maxlength="500"></label>
@@ -243,7 +243,7 @@
 
       <details class="panel writer">
         <summary><h2>Write with AI</h2><span class="hint">Describe the idea. The AI breaks it into scenes and shots, with framing and camera moves.</span></summary>
-        <label class="field"><span>Idea</span><textarea class="idea-input" rows="3" maxlength="4000" placeholder="A woman walks through cherry blossoms, catches a falling petal, turns and smiles at the person she loves."></textarea></label>
+        <label class="field"><span>Idea</span><textarea class="idea-input" rows="3" maxlength="4000" placeholder="A woman walks through cherry blossoms, catches a falling petal, turns and smiles at the person she loves.  (Tab to use)" data-suggest="A woman walks through cherry blossoms, catches a falling petal, turns and smiles at the person she loves."></textarea></label>
         <div class="story-actions">
           <label class="inline">Scenes <input class="scene-count" type="number" min="1" max="8" value="2"></label>
           <label class="inline">Shots per scene <input class="count-input" type="number" min="1" max="8" value="3"></label>
@@ -265,7 +265,7 @@
   <section class="scene">
     <div class="scene-head">
       <span class="scene-num"></span>
-      <input class="scene-heading" maxlength="200" placeholder="Heading, e.g. Cherry grove at dusk">
+      <input class="scene-heading" maxlength="200" placeholder="Heading, e.g. Cherry grove at dusk  (Tab to use)" data-suggest="Cherry grove at dusk">
       <span class="scene-time"></span>
       <div class="scene-tools">
         <button class="btn small write-scene"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Write shots</button>
@@ -278,7 +278,7 @@
     <details class="scene-details">
       <summary>Setting, costume and places <span class="scene-summary"></span></summary>
       <div class="scene-grid">
-        <label class="field"><span>Setting and light <em>in every shot of this scene</em></span><textarea class="setting-input" rows="2" maxlength="1500" placeholder="A cobblestone path under cherry trees, late afternoon, soft backlight"></textarea></label>
+        <label class="field"><span>Setting and light <em>in every shot of this scene</em></span><textarea class="setting-input" rows="2" maxlength="1500" placeholder="A cobblestone path under cherry trees, late afternoon, soft backlight  (Tab to use)" data-suggest="A cobblestone path under cherry trees, late afternoon, soft backlight"></textarea></label>
         <label class="field"><span>Costume change <em>optional</em></span><textarea class="costume-input" rows="2" maxlength="1500" placeholder="Empty: the wardrobe from the project bible"></textarea></label>
         <div class="reference">
           <div class="ref-head">
@@ -326,6 +326,13 @@
         <label title="The same seed and inputs give a similar take. Leave empty for a new one each time.">Seed
           <input class="seed" type="number" min="0" max="2147483647" step="1" placeholder="Random" inputmode="numeric"></label>
       </div>
+      <details class="video-prompt-box"><summary class="video-prompt-summary"></summary>
+        <div class="video-prompt-tools">
+          <button class="btn small write-prompt">Write prompt</button>
+          <span class="hint">The text model writes a video prompt for the chosen mode, from this shot, its scene and the bible. You can edit it.</span>
+        </div>
+        <textarea class="video-prompt" rows="6" maxlength="2500" placeholder="Empty: the video uses the prompt built from the layers."></textarea>
+      </details>
       <details class="full"><summary>Full prompts sent to Agnes</summary>
         <p class="label">Still</p><p class="mono still-prompt"></p>
         <p class="label">Video</p><p class="mono motion-prompt"></p>

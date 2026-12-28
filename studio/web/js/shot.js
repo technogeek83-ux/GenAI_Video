@@ -82,6 +82,16 @@ function makeCard(id) {
     shotOf(id).seed = seed;
     markDirty();
   });
+  q(".video-prompt").addEventListener("input", (event) => {
+    const shot = shotOf(id);
+    shot.video_prompt = event.target.value;
+    if (!shot.video_prompt.trim()) shot.video_prompt_mode = null;
+    growToFit(event.target);
+    markDirty();
+    updateAll();
+  });
+  q(".video-prompt-box").addEventListener("toggle", (event) => { if (event.target.open) growToFit(q(".video-prompt")); });
+  q(".write-prompt").addEventListener("click", () => writePrompt(id, q(".video-mode").value));
   q(".frames").addEventListener("toggle", () => renderFrames(q(".frames"), id, shotOf(id)));
   q(".check-again").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "resume" }, id));
   q(".tab-still").addEventListener("click", () => { view.show = "still"; updateAll(); });
@@ -136,6 +146,7 @@ function updateCard(card, scene, shot, sceneIndex, index) {
   q(".seed").setAttribute("aria-label", `Seed for shot ${n}`);
   q(".still-prompt").textContent = shot.full_prompt || "Save a prompt to see the full text.";
   q(".motion-prompt").textContent = shot.motion_prompt || "Save a prompt to see the full text.";
+  updatePromptBox(q, scene, shot, n);
 
   // Stage
   const showVideo = view.show === "video" && hasVideo;
@@ -246,6 +257,45 @@ function updateCard(card, scene, shot, sceneIndex, index) {
   const note = shotNote[shot.id];
   status.classList.toggle("error", !job && !shot.pending && !!note);
   status.textContent = job ? "" : shot.pending ? "Agnes was still making a video for this shot. Use Check again." : note || "";
+}
+
+const modeLabel = (key) => (VIDEO_MODES.find(([k]) => k === key) || [key, key])[1];
+
+// Which video prompt Make video will send in the chosen mode: the written one when it was
+// written for that mode, else the one built from the layers.
+
+function promptSource(scene, shot) {
+  const mode = modeFor(scene, shot);
+  if (!(shot.video_prompt || "").trim()) return { source: "built", mode };
+  return { source: shot.video_prompt_mode == null || shot.video_prompt_mode === mode ? "written" : "stale", mode };
+}
+
+function updatePromptBox(q, scene, shot, n) {
+  const box = q(".video-prompt-box"), area = q(".video-prompt");
+  const { source, mode } = promptSource(scene, shot);
+  box.dataset.source = source;
+  q(".video-prompt-summary").textContent = source === "written" && shot.video_prompt_mode == null ? "Video prompt: yours, used in every mode"
+    : source === "written" ? `Video prompt: written for ${modeLabel(mode)}, used`
+    : source === "stale" ? `Video prompt: written for ${modeLabel(shot.video_prompt_mode)}, not used in ${modeLabel(mode)}. Write it again`
+    : "Video prompt: built from the layers. Write one with AI";
+  fill(area, shot.video_prompt || "");
+  if (box.open) growToFit(area);
+  area.setAttribute("aria-label", `Video prompt for shot ${n}`);
+  const button = q(".write-prompt");
+  button.disabled = !!activeJob(shot.id, "prompt") || !shot.prompt.trim();
+  button.textContent = (shot.video_prompt || "").trim() ? "Write it again" : "Write prompt";
+  button.title = shot.prompt.trim() ? `Write a prompt for ${modeLabel(mode)}` : "Describe this moment first";
+}
+
+async function writePrompt(id, mode) {
+  const shot = shotOf(id);
+  if ((shot.video_prompt || "").trim()) {
+    const sure = await confirmDialog({ title: "Replace this video prompt?", body: "Writing it again replaces the prompt in the box, with any edits you made.", ok: "Write it again", danger: true });
+    if (!sure) return;
+  }
+  const card = ws.cards.get(id);
+  if (card) $(".video-prompt-box", card).open = true;
+  startJob(jobPath(id, "prompt"), { mode }, id);
 }
 
 function addShot(cid) {

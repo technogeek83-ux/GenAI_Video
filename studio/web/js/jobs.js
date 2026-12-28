@@ -102,6 +102,7 @@ async function onJobFinished(job) {
   if (job.state === "failed") { toast(`${job.label}: ${job.error}`, "error"); return; }
   if (job.state === "cancelled") { toast(`${job.label} was cancelled.`); return; }
   if (job.kind === "write") { await onWritten(job); return; }
+  if (job.kind === "prompt") { await onPromptWritten(job); return; }
   state.library = null;
   if (job.shot) delete shotNote[job.shot];
   if (state.project && job.project === state.project.id) {
@@ -110,6 +111,23 @@ async function onJobFinished(job) {
   loadProjects();
   if (job.kind === "export" && job.result) toast("Your cut is ready.", "info", { href: media(job.result.file), label: "Download" });
   else toast(`${job.label} is ready.`);
+}
+
+// The writer put a video prompt into the shot. It is text the user edits too, so take just
+// that shot's prompt from the server, and keep everything else typed here.
+
+async function onPromptWritten(job) {
+  delete shotNote[job.shot];
+  if (state.project && job.project === state.project.id) {
+    try {
+      const fresh = await api("GET", "/api/projects/" + state.project.id);
+      const written = locate(job.shot, fresh).shot, local = locate(job.shot).shot;
+      if (written && local) Object.assign(local, { video_prompt: written.video_prompt, video_prompt_mode: written.video_prompt_mode,
+        motion_prompt: written.motion_prompt, prompt_source: written.prompt_source });
+      updateAll();
+    } catch (error) { toast(error.message, "error"); return; }
+  }
+  toast(`${job.label} is ready. It is used when you make a video in this mode.`);
 }
 
 function handleJobs(jobs, initial) {

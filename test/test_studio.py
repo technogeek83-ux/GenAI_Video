@@ -42,6 +42,12 @@ SCENE: Bridge | a stone bridge at golden hour
 Medium | orbit | She smiles
 Dutch angle | whip | She laughs"""
 
+WRITTEN_PROMPT = """```
+Format: 5 s, 16:9, one continuous shot, no cuts.
+Camera: Start wide. Slow push in, ending on her face.
+Action: She turns to the window and stops.
+```"""
+
 
 def shots_of(project):
     return [shot for video in project["videos"] for scene in video["scenes"] for shot in scene["shots"]]
@@ -86,7 +92,8 @@ class FakeAgnes(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.seen.append(("POST", self.path, body))
         if self.path == "/v1/chat/completions":
-            self.reply(200, {"choices": [{"message": {"content": BREAKDOWN}}]})
+            writing_prompt = body["messages"][0]["content"].startswith("You write one prompt")
+            self.reply(200, {"choices": [{"message": {"content": WRITTEN_PROMPT if writing_prompt else BREAKDOWN}}]})
         elif self.path == "/v1/images/generations":
             FakeAgnes.stills_made += 1  # every picture has its own link, like the real service
             self.reply(200, {"data": [{"url": f"{self.base()}/files/still.png?n={FakeAgnes.stills_made}"}]})
@@ -395,6 +402,68 @@ class StudioTest(unittest.TestCase):
         self.assertIn("Close-up. Camera: slow push in toward the subject.", motion)
 
     # ---- jobs that call Agnes -------------------------------------------------
+
+    def test_write_a_video_prompt_and_use_it_in_its_mode(self):
+        project = self.new_project("Prompt writer", shots=2, mode="text")
+        pid = project["id"]
+        url = f"/api/projects/{pid}/shots/s1a"
+        clean = WRITTEN_PROMPT.strip("`").strip()
+
+        done = self.wait_job(self.call("POST", f"{url}/prompt", {"mode": "text"})[1])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(done["result"]["mode"], "text")
+        system, user = (m["content"] for m in self.bodies("/v1/chat/completions")[-1]["messages"])
+        self.assertIn("agnes-video-2.5-flash", system)
+        self.assertIn("Never invent a tag or use @Image", system)
+        self.assertIn("Mode: text", user)
+        self.assertIn("The moment: Shot s1a", user)
+        self.assertIn("Character: A woman, 25", user)
+        self.assertIn("Outfit: a red dress", user)
+        self.assertNotIn("<Picture", user)  # text mode sends no pictures, so none are named
+
+        shot = shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]
+        self.assertEqual((shot["video_prompt"], shot["video_prompt_mode"]), (clean, "text"))  # code fences dropped
+        self.assertEqual((shot["motion_prompt"], shot["prompt_source"]), (clean, "written"))
+
+        self.wait_job(self.call("POST", f"{url}/video", {"mode": "text"})[1])
+        self.assertEqual(self.bodies("/v1/videos")[-1]["prompt"], clean)  # the written prompt is what Agnes gets
+
+        def edit(videos, **fields):
+            for shot in videos[0]["scenes"][0]["shots"]:
+                if shot["id"] == "s1a":
+                    shot.update(fields)
+            return videos
+
+        # A shot switched to another mode falls back to the built prompt, and says so.
+        data = self.put_tree(project, lambda videos: edit(videos, mode="start"))
+        shot = shots_of(data)[0]
+        self.assertEqual(shot["prompt_source"], "stale")
+        self.assertNotEqual(shot["motion_prompt"], clean)
+        # Edits keep the mode it was written for; emptying the box goes back to the built prompt.
+        data = self.put_tree(data, lambda videos: edit(videos, mode="text", video_prompt="Camera: locked off."))
+        self.assertEqual([shots_of(data)[0][k] for k in ("video_prompt", "video_prompt_mode", "prompt_source")],
+                         ["Camera: locked off.", "text", "written"])
+        data = self.put_tree(data, lambda videos: edit(videos, video_prompt=""))
+        self.assertEqual([shots_of(data)[0][k] for k in ("video_prompt_mode", "prompt_source")], [None, "built"])
+        # A prompt typed by hand has no mode, so it is used in every mode.
+        data = self.put_tree(data, lambda videos: edit(videos, mode="start", video_prompt="My own prompt."))
+        self.assertEqual((shots_of(data)[0]["motion_prompt"], shots_of(data)[0]["prompt_source"]), ("My own prompt.", "written"))
+
+        # A mode that can't run yet, or a shot with no moment, is refused before anything is sent.
+        self.assertEqual(self.call("POST", f"{url}/prompt", {"mode": "start"})[0], 400)  # no still or start frame
+        self.assertEqual(self.call("POST", f"{url}/prompt", {"mode": "sideways"})[0], 400)
+        data = self.put_tree(data, lambda videos: edit(videos, prompt=""))
+        self.assertEqual(self.call("POST", f"{url}/prompt", {"mode": "text"})[0], 400)
+
+    def test_a_written_prompt_names_the_reference_pictures(self):
+        project = self.new_project("Prompt refs", shots=1, mode="reference")
+        pid = project["id"]
+        self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/s1a/still")[1])  # becomes <Picture 1>
+        done = self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/s1a/prompt", {"mode": "reference"})[1])
+        self.assertEqual(done["state"], "done", done)
+        user = self.bodies("/v1/chat/completions")[-1]["messages"][1]["content"]
+        self.assertIn("Mode: reference", user)
+        self.assertIn("<Picture 1> is this shot's own picture", user)
 
     def test_write_a_breakdown_of_scenes_and_shots(self):
         project = self.new_project("Writer")

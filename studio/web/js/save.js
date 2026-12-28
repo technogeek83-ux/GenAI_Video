@@ -22,7 +22,7 @@ function editable(p) {
       scenes: v.scenes.map((c) => ({
         id: c.id, heading: c.heading, setting: c.setting, outfit: c.outfit, references: c.references,
         shots: c.shots.map((s) => ({ id: s.id, prompt: s.prompt, framing: s.framing, movement: s.movement, seconds: s.seconds,
-          seed: s.seed ?? null, mode: s.mode || "start" })),
+          seed: s.seed ?? null, mode: s.mode || "start", video_prompt: s.video_prompt || "" })),
       })),
     })),
   };
@@ -42,7 +42,7 @@ function mergeServer(local, server) {
   const fresh = new Map(allShots(server).map((s) => [s.id, s]));
   for (const shot of allShots(local)) {
     const s = fresh.get(shot.id);
-    if (s) Object.assign(shot, { stills: s.stills, chosen: s.chosen, start_frame: s.start_frame, end_frame: s.end_frame, videos: s.videos, take: s.take, pending: s.pending, full_prompt: s.full_prompt, motion_prompt: s.motion_prompt });
+    if (s) Object.assign(shot, { stills: s.stills, chosen: s.chosen, start_frame: s.start_frame, end_frame: s.end_frame, videos: s.videos, take: s.take, pending: s.pending, full_prompt: s.full_prompt, motion_prompt: s.motion_prompt, prompt_source: s.prompt_source, video_prompt_mode: s.video_prompt_mode });
   }
 }
 
