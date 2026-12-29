@@ -114,8 +114,8 @@ class Handler(BaseHTTPRequestHandler):
             self.fail(409, str(error))
         except Stale as error:
             self.send_json(409, {"error": str(error), "stale": True})
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except ConnectionError:  # the browser hung up (a cancelled video seek, a reload): nothing to tell it
+            self.close_connection = True
         except Exception as error:  # keep the server alive, tell the browser
             self.fail(500, f"Unexpected error: {error!r}")
 
@@ -333,11 +333,20 @@ ROUTES = [
 ]
 
 
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """Stay quiet when the browser drops a connection; print anything else."""
+        import sys
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        super().handle_error(request, client_address)
+
+
 def make_server(studio, port=8765, tries=10):
     """Bind to the first free port from `port`. Returns the server."""
     for candidate in range(port, port + tries):
         try:
-            server = ThreadingHTTPServer(("127.0.0.1", candidate), Handler)
+            server = Server(("127.0.0.1", candidate), Handler)
         except OSError:
             continue
         server.daemon_threads = True

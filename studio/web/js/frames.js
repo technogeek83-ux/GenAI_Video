@@ -1,5 +1,5 @@
 import { el, media } from "./util.js";
-import { state, video } from "./state.js";
+import { state, video, VIDEO_MODES } from "./state.js";
 import { choose } from "./shot.js";
 
 // A shot's video start and end frames can be any still in the project. The tree lists them all,
@@ -26,6 +26,18 @@ const ownStill = (shot) =>
 // The file a start-frame video begins on: the chosen start frame, else the shot's own still.
 const startFile = (shot) => shot.start_frame || ownStill(shot);
 
+// Which frames a video mode sends. Picks a mode doesn't use are kept, but not marked S or E.
+const framesUsed = (mode) => ({ start: mode === "start" || mode === "start_end", end: mode === "end" || mode === "start_end" });
+const modeName = (mode) => (VIDEO_MODES.find(([key]) => key === mode) || [mode, mode])[1];
+
+// "S", "E", "SE" for frames this mode sends; lowercase "s"/"e" for a pick it keeps but doesn't send.
+function badgeFor(shot, mode, file) {
+  const used = framesUsed(mode);
+  const start = used.start && file === startFile(shot) ? "S" : !used.start && file === shot.start_frame ? "s" : "";
+  const end = file === shot.end_frame ? (used.end ? "E" : "e") : "";
+  return start + end;
+}
+
 function frameLabel(project, file, shotId) {
   const at = findStill(project, file);
   if (!at) return "a still no longer on a shot";
@@ -35,14 +47,15 @@ function frameLabel(project, file, shotId) {
 }
 
 function tile(shotId, shot, file, badge, note) {
+  const unused = badge && badge !== badge.toUpperCase();
   const pick = (kind, label, on) => {
     const button = el("button", { class: "btn ghost small", type: "button" }, on ? "Clear" : label);
     button.addEventListener("click", () => choose(shotId, kind, null, on ? null : file));
     return button;
   };
   const isStart = shot.start_frame === file, isEnd = shot.end_frame === file;
-  return el("div", { class: "frame-tile" },
-    el("span", { class: "thumb", "data-badge": badge || null }, el("img", { src: media(file), alt: "", loading: "lazy" })),
+  return el("div", { class: "frame-tile" + (unused ? " unused" : "") },
+    el("span", { class: "thumb", "data-badge": badge ? badge.toUpperCase() : null }, el("img", { src: media(file), alt: "", loading: "lazy" })),
     note ? el("span", { class: "frame-note" }, note) : null,
     el("span", { class: "frame-buttons" }, pick("start_frame", "Start", isStart), pick("end_frame", "End", isEnd)));
 }
@@ -59,9 +72,9 @@ function branch(shotId, key, label, kids, open) {
   return node;
 }
 
-function buildTree(shotId, shot) {
-  const project = state.project, start = startFile(shot);
-  const badgeOf = (file) => (file === start ? "S" : "") + (file === shot.end_frame ? "E" : "");
+function buildTree(shotId, shot, mode) {
+  const project = state.project, start = startFile(shot), used = framesUsed(mode);
+  const badgeOf = (file) => badgeFor(shot, mode, file);
   const rows = [];
   for (const [which, file] of [["Start", shot.start_frame], ["End", shot.end_frame]]) {
     if (file && !findStill(project, file)) rows.push(el("p", { class: "frame-orphan" }, `${which} frame (no longer on a shot)`), tile(shotId, shot, file, badgeOf(file)));
@@ -77,8 +90,11 @@ function buildTree(shotId, shot) {
         const mine = other.id === shotId;
         sceneHere = sceneHere || mine;
         const tiles = other.stills.map((still, i) => {
-          const fallback = mine && !shot.start_frame && still.file === start;
-          return tile(shotId, shot, still.file, badgeOf(still.file), fallback ? "(the shot's own still)" : "");
+          const fallback = used.start && mine && !shot.start_frame && still.file === start;
+          const badge = badgeOf(still.file);
+          const note = fallback ? "(the shot's own still, used by default)"
+            : badge && badge !== badge.toUpperCase() ? `(kept, not sent by ${modeName(mode)})` : "";
+          return tile(shotId, shot, still.file, badge, note);
         });
         shots.push(branch(shotId, `s:${other.id}`, `Shot ${ci + 1}.${si + 1}` + (mine ? " (this shot)" : ""),
           [el("div", { class: "frame-grid" }, tiles)], mine));
@@ -93,13 +109,19 @@ function buildTree(shotId, shot) {
 }
 
 // Fill the summary every time; the tree only while the box is open.
-function renderFrames(details, shotId, shot) {
-  const project = state.project, start = startFile(shot);
-  details.querySelector("summary").textContent =
-    `Frames: start ${start ? frameLabel(project, start, shotId) : "none"} · end ${shot.end_frame ? frameLabel(project, shot.end_frame, shotId) : "none"}`;
+// The summary says what this mode sends, and which picks it keeps without sending.
+function renderFrames(details, shotId, shot, mode) {
+  const project = state.project, start = startFile(shot), used = framesUsed(mode);
+  const label = (file) => frameLabel(project, file, shotId);
+  const parts = [];
+  if (used.start) parts.push(`start ${start ? label(start) : "none"}`);
+  if (used.end) parts.push(`end ${shot.end_frame ? label(shot.end_frame) : "none"}`);
+  const kept = [!used.start && shot.start_frame ? "start" : "", !used.end && shot.end_frame ? "end" : ""].filter(Boolean);
+  details.querySelector("summary").textContent = (parts.length ? `Frames: ${parts.join(" · ")}` : `Frames: none sent by ${modeName(mode)}`)
+    + (kept.length ? ` (${kept.join(" and ")} frame kept, not sent)` : "");
   const holder = details.querySelector(".frame-tree");
-  if (details.open) holder.replaceChildren(...buildTree(shotId, shot));
+  if (details.open) holder.replaceChildren(...buildTree(shotId, shot, mode));
   else holder.replaceChildren();
 }
 
-export { findStill, startFile, frameLabel, renderFrames };
+export { findStill, startFile, frameLabel, framesUsed, badgeFor, renderFrames };

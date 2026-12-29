@@ -328,7 +328,21 @@
           <button class="btn icon ghost remove-shot"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
         </div>
       </div>
-      <textarea class="prompt" rows="3" maxlength="4000" placeholder="Describe this moment: the action, expression, what is around them, light and lens."></textarea>
+      <div class="prompt-tabs" role="tablist">
+        <button class="prompt-tab tab-moment" role="tab" aria-selected="true" title="What is in the frame. Stills are made from it, and the motion is written from it.">Moment</button>
+        <button class="prompt-tab tab-motion" role="tab" aria-selected="false" tabindex="-1">Motion<span class="motion-dot" aria-hidden="true"></span></button>
+      </div>
+      <div class="prompt-panel moment-panel" role="tabpanel">
+        <textarea class="prompt" rows="3" maxlength="4000" placeholder="Describe this moment: the action, expression, what is around them, light and lens."></textarea>
+      </div>
+      <div class="prompt-panel motion-panel video-prompt-box" role="tabpanel" hidden>
+        <p class="motion-status"></p>
+        <div class="video-prompt-tools">
+          <button class="btn small write-prompt">Write prompt</button>
+          <span class="hint">The text model writes the video prompt for the chosen mode, from the moment, its scene and the bible. You can edit it.</span>
+        </div>
+        <textarea class="video-prompt" rows="6" maxlength="2500" placeholder="Empty: the video uses the prompt built from the moment and the layers."></textarea>
+      </div>
       <div class="camera">
         <label>Framing <select class="framing"></select></label>
         <label>Camera <select class="movement"></select></label>
@@ -336,13 +350,6 @@
         <label title="The same seed and inputs give a similar take. Leave empty for a new one each time.">Seed
           <input class="seed" type="number" min="0" max="2147483647" step="1" placeholder="Random" inputmode="numeric"></label>
       </div>
-      <details class="video-prompt-box"><summary class="video-prompt-summary"></summary>
-        <div class="video-prompt-tools">
-          <button class="btn small write-prompt">Write prompt</button>
-          <span class="hint">The text model writes a video prompt for the chosen mode, from this shot, its scene and the bible. You can edit it.</span>
-        </div>
-        <textarea class="video-prompt" rows="6" maxlength="2500" placeholder="Empty: the video uses the prompt built from the layers."></textarea>
-      </details>
       <details class="full"><summary>Full prompts and what each take sent</summary>
         <p class="label">Still</p><p class="mono still-prompt"></p>
         <p class="label">Video</p><p class="mono motion-prompt"></p>

@@ -4,7 +4,7 @@ import { markDirty, mergeServer, flushSave } from "./save.js";
 import { castTarget, shotRefs, setReference } from "./refs.js";
 import { ws, options, renderScenes, updateAll } from "./board.js";
 import { startJob } from "./jobs.js";
-import { startFile, frameLabel, renderFrames } from "./frames.js";
+import { startFile, frameLabel, badgeFor, renderFrames } from "./frames.js";
 
 const jobPath = (id, action) => `/api/projects/${state.project.id}/shots/${id}/${action}`;
 
@@ -90,9 +90,15 @@ function makeCard(id) {
     markDirty();
     updateAll();
   });
-  q(".video-prompt-box").addEventListener("toggle", (event) => { if (event.target.open) growToFit(q(".video-prompt")); });
+  q(".tab-moment").addEventListener("click", () => showPromptTab(card, id, "moment"));
+  q(".tab-motion").addEventListener("click", () => showPromptTab(card, id, "motion"));
+  q(".prompt-tabs").addEventListener("keydown", (event) => {  // arrow keys move between the tabs
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    showPromptTab(card, id, view.promptTab === "motion" ? "moment" : "motion", true);
+  });
   q(".write-prompt").addEventListener("click", () => writePrompt(id, q(".video-mode").value));
-  q(".frames").addEventListener("toggle", () => renderFrames(q(".frames"), id, shotOf(id)));
+  q(".frames").addEventListener("toggle", () => { const { scene, shot } = locate(id); renderFrames(q(".frames"), id, shot, modeFor(scene, shot)); });
   q(".check-again").addEventListener("click", () => startJob(jobPath(id, "video"), { mode: "resume" }, id));
   q(".tab-still").addEventListener("click", () => { view.show = "still"; updateAll(); });
   q(".tab-video").addEventListener("click", () => { view.show = "video"; updateAll(); });
@@ -167,7 +173,7 @@ function updateCard(card, scene, shot, sceneIndex, index) {
     } else if (hasStill) {
       stage.replaceChildren(el("img", { src: media(stillFile), alt: `Still for shot ${n}` }));
     } else {
-      stage.replaceChildren(el("div", { class: "placeholder" }, icon("image"), el("strong", {}, "No still yet"), el("span", { class: "hint" }, "Write a prompt, then make a still.")));
+      stage.replaceChildren(el("div", { class: "placeholder" }, icon("image"), el("strong", {}, "No still yet"), el("span", { class: "hint" }, "Describe the moment, then make a still.")));
     }
   }
   q(".stage-tabs").hidden = !(hasStill && hasVideo);
@@ -176,7 +182,8 @@ function updateCard(card, scene, shot, sceneIndex, index) {
   q(".in-cut").hidden = !(showVideo && view.video === take && shot.videos.length > 1);
 
   // Versions: stills to animate from, and takes for the cut
-  const versionsKey = JSON.stringify([shot.stills.map((s) => s.file), chosen, first, shot.end_frame, shot.videos.map((x) => x.file), view.video, showVideo, take, shot.approved_still, shot.approved_take]);
+  const frameMode = modeFor(scene, shot);
+  const versionsKey = JSON.stringify([frameMode, shot.start_frame, shot.stills.map((s) => s.file), chosen, first, shot.end_frame, shot.videos.map((x) => x.file), view.video, showVideo, take, shot.approved_still, shot.approved_take]);
   const versions = q(".versions");
   versions.hidden = !(hasStill || hasVideo);
   if (versions.dataset.key !== versionsKey) {
@@ -187,9 +194,10 @@ function updateCard(card, scene, shot, sceneIndex, index) {
     if (hasStill) {
       stills.append(el("span", { class: "strip-label" }, "Stills"));
       shot.stills.forEach((still, i) => {
-        const badge = (still.file === first ? "S" : "") + (still.file === shot.end_frame ? "E" : "");
-        const roles = [badge.includes("S") ? "start" : "", badge.includes("E") ? "end" : ""].filter(Boolean).join(" and ");
-        const thumb = el("button", { class: "thumb", "data-badge": badge || null, "aria-pressed": String(i === chosen && !showVideo),
+        const mark = badgeFor(shot, frameMode, still.file), badge = mark.toUpperCase();
+        const unused = mark && mark !== badge;
+        const roles = [badge.includes("S") ? "start" : "", badge.includes("E") ? "end" : ""].filter(Boolean).join(" and ") + (unused ? ", kept but not sent in this mode" : "");
+        const thumb = el("button", { class: "thumb" + (unused ? " unused" : ""), "data-badge": badge || null, "aria-pressed": String(i === chosen && !showVideo),
           "aria-label": `Choose still ${i + 1}` + (roles ? ` (now the ${roles} frame)` : "") }, el("img", { src: media(still.file), alt: "", loading: "lazy" }));
         thumb.addEventListener("click", () => choose(shot.id, "still", i));
         stills.append(thumb);
@@ -204,7 +212,7 @@ function updateCard(card, scene, shot, sceneIndex, index) {
       drop.addEventListener("click", () => removeMedia(shot.id, "still", chosen));
       stills.append(drop);
     }
-    renderFrames(q(".frames"), shot.id, shot);
+    renderFrames(q(".frames"), shot.id, shot, frameMode);
     if (hasVideo) {
       videos.append(el("span", { class: "strip-label" }, "Takes"));
       shot.videos.forEach((clip, i) => {
@@ -313,16 +321,39 @@ function promptSource(scene, shot) {
   return { source: shot.video_prompt_mode == null || shot.video_prompt_mode === mode ? "written" : "stale", mode };
 }
 
+// Moment and Motion share one box: one tab shows at a time, remembered per shot.
+function showPromptTab(card, id, tab, focus = false) {
+  const view = (shotView[id] = shotView[id] || {});
+  view.promptTab = tab;
+  const motion = tab === "motion";
+  for (const [button, on] of [[$(".tab-moment", card), !motion], [$(".tab-motion", card), motion]]) {
+    button.setAttribute("aria-selected", String(on));
+    button.tabIndex = on ? 0 : -1;
+  }
+  $(".moment-panel", card).hidden = motion;
+  $(".motion-panel", card).hidden = !motion;
+  const area = $(motion ? ".video-prompt" : ".prompt", card);
+  growToFit(area);
+  if (focus) $(motion ? ".tab-motion" : ".tab-moment", card).focus();
+}
+
 function updatePromptBox(q, scene, shot, n) {
-  const box = q(".video-prompt-box"), area = q(".video-prompt");
+  const area = q(".video-prompt");
   const { source, mode } = promptSource(scene, shot);
-  box.dataset.source = source;
-  q(".video-prompt-summary").textContent = source === "written" && shot.video_prompt_mode == null ? "Video prompt: yours, used in every mode"
-    : source === "written" ? `Video prompt: written for ${modeLabel(mode)}, used`
-    : source === "stale" ? `Video prompt: written for ${modeLabel(shot.video_prompt_mode)}, not used in ${modeLabel(mode)}. Write it again`
-    : "Video prompt: built from the layers. Write one with AI";
+  const view = shotView[shot.id] || {};
+  if ((view.promptTab === "motion") === q(".motion-panel").hidden) showPromptTab(q(".motion-panel").closest(".shot"), shot.id, view.promptTab || "moment");
+  q(".motion-dot").dataset.source = source;
+  q(".motion-status").dataset.source = source;
+  const status = source === "written" && shot.video_prompt_mode == null ? "Your own motion prompt, used in every mode."
+    : source === "written" ? `Written for ${modeLabel(mode)}, and used.`
+    : source === "stale" ? `Written for ${modeLabel(shot.video_prompt_mode)}, so not used in ${modeLabel(mode)}. Write it again.`
+    : "Empty: the video uses the prompt built from the moment and the layers.";
+  q(".motion-status").textContent = status;
+  q(".tab-motion").title = "How it moves: the video prompt. " + status;
+  q(".tab-moment").setAttribute("aria-label", `Moment of shot ${n}`);
+  q(".tab-motion").setAttribute("aria-label", `Motion of shot ${n}: ${status}`);
   fill(area, shot.video_prompt || "");
-  if (box.open) growToFit(area);
+  if (!q(".motion-panel").hidden) growToFit(area);
   area.setAttribute("aria-label", `Video prompt for shot ${n}`);
   const button = q(".write-prompt");
   button.disabled = !!activeJob(shot.id, "prompt") || !shot.prompt.trim();
@@ -337,7 +368,7 @@ async function writePrompt(id, mode) {
     if (!sure) return;
   }
   const card = ws.cards.get(id);
-  if (card) $(".video-prompt-box", card).open = true;
+  if (card) showPromptTab(card, id, "motion");
   startJob(jobPath(id, "prompt"), { mode }, id);
 }
 
