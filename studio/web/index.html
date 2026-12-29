@@ -209,7 +209,10 @@
               <strong>Cast references</strong>
               <p class="hint">Up to 5 photos (faces, outfits, a look) and 3 sounds. A still uses the first 3 photos, the free limit; a video from references uses photos and sounds.</p>
             </div>
-            <button class="btn choose-ref">Add</button>
+            <span class="ref-buttons">
+              <button class="btn make-sheet" title="One still of the character from the front, three-quarter, side and full body in the outfit, made from the bible and the cast photos. It becomes the first cast reference.">Make character sheet</button>
+              <button class="btn choose-ref">Add</button>
+            </span>
           </div>
           <ul class="ref-list cast-refs" aria-label="Cast references"></ul>
         </div>
@@ -230,6 +233,7 @@
         <div class="board-actions">
           <button class="btn all-stills">Make all stills</button>
           <button class="btn all-videos">Animate all</button>
+          <button class="btn rough-cut" hidden title="Join what exists now, takes, else stills, else slates, at each shot's length, with the music. Takes seconds and uses no video tries.">Rough cut</button>
           <button class="btn primary export-movie" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Export cut</button>
           <button class="btn ghost danger-text delete-video">Delete video</button>
         </div>
@@ -237,6 +241,12 @@
       <div class="settings-bar">
         <label>Shape <select class="ratio"></select></label>
         <label>Default shot length <select class="seconds"></select></label>
+        <label>Music <select class="music"></select></label>
+        <label title="Beats a minute. Type it, or press Tap in time with the music.">Tempo
+          <input class="tempo" type="number" min="40" max="240" step="0.1" placeholder="BPM" inputmode="decimal"></label>
+        <button class="btn small tap" title="Tap along with the beat, four or more times">Tap</button>
+        <label>Beats a bar <select class="beats"></select></label>
+        <button class="btn small fit-bars" title="Round every shot's length to whole bars, within 4 to 12 seconds">Fit to bars</button>
       </div>
 
       <div class="timeline" aria-label="Timeline"></div>
@@ -333,9 +343,10 @@
         </div>
         <textarea class="video-prompt" rows="6" maxlength="2500" placeholder="Empty: the video uses the prompt built from the layers."></textarea>
       </details>
-      <details class="full"><summary>Full prompts sent to Agnes</summary>
+      <details class="full"><summary>Full prompts and what each take sent</summary>
         <p class="label">Still</p><p class="mono still-prompt"></p>
         <p class="label">Video</p><p class="mono motion-prompt"></p>
+        <p class="label take-recipe-label" hidden>Sent for the take shown</p><p class="mono take-recipe" hidden></p>
       </details>
       <div class="versions" hidden>
         <div class="strip stills-strip" aria-label="Still versions"></div>

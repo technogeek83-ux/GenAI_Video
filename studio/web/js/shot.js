@@ -147,6 +147,10 @@ function updateCard(card, scene, shot, sceneIndex, index) {
   q(".still-prompt").textContent = shot.full_prompt || "Save a prompt to see the full text.";
   q(".motion-prompt").textContent = shot.motion_prompt || "Save a prompt to see the full text.";
   updatePromptBox(q, scene, shot, n);
+  const shownTake = view.show === "video" ? shot.videos[view.video] : null;
+  const recipe = shownTake && shownTake.prompt ? recipeText(shownTake) : "";
+  q(".take-recipe-label").hidden = q(".take-recipe").hidden = !recipe;
+  q(".take-recipe").textContent = recipe;
 
   // Stage
   const showVideo = view.show === "video" && hasVideo;
@@ -172,7 +176,7 @@ function updateCard(card, scene, shot, sceneIndex, index) {
   q(".in-cut").hidden = !(showVideo && view.video === take && shot.videos.length > 1);
 
   // Versions: stills to animate from, and takes for the cut
-  const versionsKey = JSON.stringify([shot.stills.map((s) => s.file), chosen, first, shot.end_frame, shot.videos.map((x) => x.file), view.video, showVideo, take]);
+  const versionsKey = JSON.stringify([shot.stills.map((s) => s.file), chosen, first, shot.end_frame, shot.videos.map((x) => x.file), view.video, showVideo, take, shot.approved_still, shot.approved_take]);
   const versions = q(".versions");
   versions.hidden = !(hasStill || hasVideo);
   if (versions.dataset.key !== versionsKey) {
@@ -190,6 +194,12 @@ function updateCard(card, scene, shot, sceneIndex, index) {
         thumb.addEventListener("click", () => choose(shot.id, "still", i));
         stills.append(thumb);
       });
+      const stillOk = shot.approved_still === shot.stills[chosen].file;
+      const okStill = el("button", { class: "btn small" + (stillOk ? " approved" : ""), "aria-pressed": String(stillOk),
+        title: stillOk ? "Approved: Animate all will animate it. Click to take the approval back." : "Approve this still, so Animate all animates it" },
+        icon("check"), stillOk ? "Still approved" : "Approve still");
+      okStill.addEventListener("click", () => approve(shot.id, "still", !stillOk));
+      stills.append(okStill);
       const drop = el("button", { class: "btn ghost small" }, "Remove this still");
       drop.addEventListener("click", () => removeMedia(shot.id, "still", chosen));
       stills.append(drop);
@@ -207,6 +217,26 @@ function updateCard(card, scene, shot, sceneIndex, index) {
         const use = el("button", { class: "btn small" }, icon("check"), "Use this take in the cut");
         use.addEventListener("click", () => choose(shot.id, "video", view.video));
         videos.append(use);
+      }
+      const takeOk = take != null && shot.approved_take === shot.videos[take].file;
+      if (showVideo && view.video === take) {
+        const okTake = el("button", { class: "btn small" + (takeOk ? " approved" : ""), "aria-pressed": String(takeOk) },
+          icon("check"), takeOk ? "Take approved" : "Approve take");
+        okTake.addEventListener("click", () => approve(shot.id, "take", !takeOk));
+        videos.append(okTake);
+      }
+      const shown = shot.videos[view.video];
+      if (showVideo && shown && shown.prompt) {
+        const again = el("button", { class: "btn small", title: "Same prompt, pictures, sounds and seed" }, "Remake exactly");
+        again.addEventListener("click", () => startJob(jobPath(shot.id, "remake"), { index: view.video }, shot.id));
+        const reseed = el("button", { class: "btn small", title: "Same prompt, pictures and sounds, a new seed" }, "Remake, new seed");
+        reseed.addEventListener("click", () => startJob(jobPath(shot.id, "remake"), { index: view.video, new_seed: true }, shot.id));
+        videos.append(again, reseed);
+      }
+      if (showVideo && view.video === take) {
+        const chain = el("button", { class: "btn small", title: "Its last frame becomes the next shot's start frame, so the cut flows on" }, "Start next shot here");
+        chain.addEventListener("click", () => startJob(jobPath(shot.id, "chain"), {}, shot.id));
+        videos.append(chain);
       }
       const drop = el("button", { class: "btn ghost small" }, "Remove this take");
       drop.addEventListener("click", () => removeMedia(shot.id, "video", view.video));
@@ -257,6 +287,19 @@ function updateCard(card, scene, shot, sceneIndex, index) {
   const note = shotNote[shot.id];
   status.classList.toggle("error", !job && !shot.pending && !!note);
   status.textContent = job ? "" : shot.pending ? "Agnes was still making a video for this shot. Use Check again." : note || "";
+}
+
+// A take's recipe in plain words: what was sent, so you can see why it looks the way it does.
+
+function recipeText(take) {
+  const files = take.files || {};
+  const name = (f) => f.split("/").pop();
+  const parts = [`${modeLabel(take.mode)} · ${take.seconds}s · ${take.ratio} · seed ${take.seed ?? "random"} · ${take.model}`];
+  if (files.first_frame) parts.push(`Start frame: ${name(files.first_frame)}`);
+  if (files.last_frame) parts.push(`End frame: ${name(files.last_frame)}`);
+  (files.images || []).forEach((f, i) => parts.push(`<Picture ${i + 1}>: ${name(f)}`));
+  (files.audios || []).forEach((f, i) => parts.push(`<Audio ${i + 1}>: ${name(f)}`));
+  return parts.join("\n") + "\n\n" + take.prompt;
 }
 
 const modeLabel = (key) => (VIDEO_MODES.find(([k]) => k === key) || [key, key])[1];
@@ -356,6 +399,15 @@ async function choose(id, kind, index, file) {
     if (kind === "video") toast("This take goes into the cut.");
     if (kind === "end_frame") toast(file == null ? "No end frame: videos are free to end anywhere." : "End frame set.");
     if (kind === "start_frame") toast(file == null ? "Start frame cleared: videos start on this shot's own still." : "Start frame set.");
+  } catch (error) { toast(error.message, "error"); }
+}
+
+async function approve(id, what, value) {
+  try {
+    await flushSave();
+    mergeServer(state.project, await api("POST", jobPath(id, "approve"), { what, value }));
+    updateAll();
+    if (value) toast(what === "still" ? "Still approved. Animate all will animate this shot." : "Take approved.");
   } catch (error) { toast(error.message, "error"); }
 }
 

@@ -1,18 +1,21 @@
 """The studio's logic: turns requests into background jobs that call Agnes."""
 
+import json
 import os
+import secrets
 import shutil
 
-from agnes.client import FREE_IMAGE_REFS, MAX_VIDEO_AUDIOS, MAX_VIDEO_IMAGES
-from agnes import HOST, Agnes, AgnesError, ConfigError, VideoFailed, data_uri, load_api_key, parse_breakdown
+from agnes.client import FREE_IMAGE_REFS, MAX_SEED, MAX_VIDEO_AUDIOS, MAX_VIDEO_IMAGES
+from agnes import HOST, VIDEO_MODEL, Agnes, AgnesError, ConfigError, VideoFailed, data_uri, load_api_key, parse_breakdown
 
 from . import export
 from .errors import Cancelled, Invalid, JobError, NotFound
 from .jobs import JobManager
 from .store import (FRAMING_WORDS, FRAMINGS, MAX_VIDEO_PROMPT, MOVEMENT_WORDS, MOVEMENTS, camera_key, chosen_take,
-                    compose_prompt, iter_shots, locate, now, project_stills, reference_note, reference_phrases, shot_number,
+                    chosen_still, compose_prompt, iter_shots, shot_stage, reference_kind, MAX_REFERENCES, _sentence, locate, now, project_stills, reference_note, reference_phrases, shot_number,
                     shot_references, shot_seconds, video_of, video_prompt_for, VIDEO_MODES)
 
+RECIPE_KEYS = ("provider", "model", "mode", "prompt", "seconds", "ratio", "seed", "files", "fingerprints")
 QUEUE_WAIT_MINUTES = 60
 QUEUE_RETRY_SECONDS = 5  # how often to ask again while the free video queue is full
 MAX_WRITE_SCENES, MAX_WRITE_SHOTS = 8, 8  # per request: scenes, and shots per scene
@@ -86,6 +89,15 @@ Rules:
 - Phrase exclusions as what should be there ("a quiet empty street"), not a list of "no"s."""
 
 
+def write_recipe(media_path, record):
+    """Save a result's recipe next to it (clip.mp4 -> clip.json), so a file copied out of the
+    project still says how it was made. Best effort: the project keeps the same record."""
+    try:
+        media_path.with_suffix(".json").write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 class Studio:
     def __init__(self, store, key_provider=load_api_key, host=HOST, timing=None):
         """timing: extra Agnes(...) options such as retry_wait or poll_every (tests make them tiny)."""
@@ -135,6 +147,7 @@ class Studio:
             shot["full_prompt"] = compose_prompt(project, scene, shot)
             mode = "start" if shot["mode"] == "keyframe" else shot["mode"]
             shot["motion_prompt"], shot["prompt_source"] = video_prompt_for(project, scene, shot, mode)
+            shot["stage"] = shot_stage(shot)
         return project
 
     def status(self):
@@ -174,6 +187,25 @@ class Studio:
             if not key or not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(shot[key]):
                 raise Invalid("no such version")
             shot[field] = index
+
+        return self.view(self.store.mutate(pid, change))
+
+    def approve(self, pid, sid, what, value=True):
+        """Approve (or un-approve) the shot's chosen still or the take in its cut."""
+        def change(project):
+            shot = locate(project, sid)[2]
+            if not shot:
+                raise NotFound("shot not found")
+            if what == "still":
+                file = chosen_still(shot)
+            elif what == "take":
+                take = chosen_take(shot)
+                file = take and take["file"]
+            else:
+                raise Invalid("approve a still or a take")
+            if value and not file:
+                raise Invalid(f"there is no {what} to approve yet")
+            shot[f"approved_{what}"] = file if value else None
 
         return self.view(self.store.mutate(pid, change))
 
@@ -312,6 +344,87 @@ class Studio:
 
         return self.jobs.submit("prompt", "light", pid, sid, label, self._reporting(run))
 
+    def start_chain(self, pid, sid):
+        """Start the next shot where this one ends: its take's last frame becomes a still of the
+        next shot and that shot's start frame."""
+        project, video, _, shot = self.require_shot(pid, sid)
+        take = chosen_take(shot)
+        if not take:
+            raise Invalid("Make a take of this shot first; its last frame starts the next shot.")
+        order = [s for c in video["scenes"] for s in c["shots"]]
+        index = next(i for i, s in enumerate(order) if s["id"] == sid)
+        if index + 1 >= len(order):
+            raise Invalid("This is the last shot of the cut, so there is no next shot to chain into.")
+        nxt = order[index + 1]["id"]
+        clip = self.store.resolve_media(take["file"])
+        export.check_available()
+        label = f"{video['title']} · shot {shot_number(video, sid)} → {shot_number(video, nxt)} · chain"
+
+        def run(job):
+            job.say("Taking the last frame of the take")
+            path = export.last_frame(clip, self.store.folder(pid) / "images", f"{nxt}_from_{sid}")
+            rel = self.store.rel(path)
+            still = {"file": rel, "at": now(), "from_take": take["file"]}
+            write_recipe(path, still)
+
+            def add(project):
+                target = locate(project, nxt)[2]
+                if not target:
+                    raise JobError("The next shot was removed.")
+                target["stills"].append(still)
+                if target["chosen"] is None:
+                    target["chosen"] = len(target["stills"]) - 1
+                target["start_frame"] = rel
+                target["mode"] = "start"
+                project["rev"] += 1  # the mode is text the browser saves: open windows reload instead of saving over it
+
+            self.store.mutate(pid, add)
+            return {"file": rel, "shot": nxt}
+
+        return self.jobs.submit("chain", "light", pid, sid, label, run)
+
+    def start_sheet(self, pid):
+        """Make a character sheet (front, three-quarter, profile, full body in the outfit) from the
+        bible and the cast photos, and add it to the cast references as the "sheet"."""
+        project = self.store.get(pid)
+        story = project["story"]
+        if not story["character"].strip():
+            raise Invalid("Describe the character in the bible first.")
+        photos = [r for r in project["references"] if reference_kind(r["file"]) == "photo"]
+        if len(photos) >= MAX_REFERENCES and not any(r["role"] == "sheet" for r in photos):
+            raise Invalid(f"The cast already has {MAX_REFERENCES} photos. Remove one to make room for the sheet.")
+        refs = [r for r in photos if r["role"] != "sheet"][:FREE_IMAGE_REFS]
+        prompt = (reference_note(refs, lambda n: f"image {n}")
+                  + "Character reference sheet on a plain light grey background, even soft studio light, no text or labels. "
+                  + "The same person four times, side by side: front view, three-quarter view, side profile, and full body "
+                  + f"showing the complete outfit. Character: {_sentence(story['character'])}. "
+                  + (f"Outfit, exactly this design: {_sentence(story['outfit'])}. " if story["outfit"].strip() else "")
+                  + f"Look: {_sentence(story['style']) or 'photorealistic'}.")
+
+        def run(job):
+            references = [self._local(r["file"]) for r in refs]
+            agnes = self.client(job)
+            job.say("Generating the character sheet")
+            url = agnes.image(prompt, model=project["settings"]["image_model"], ratio="16:9", references=references)
+            job.check()
+            path = agnes.download(url, "image", self.store.refs, f"sheet-{pid}")
+            rel = self.store.rel(path)
+            write_recipe(path, {"file": rel, "url": url, "at": now(), "provider": "agnes", "model": project["settings"]["image_model"],
+                                "prompt": prompt, "ratio": "16:9", "references": [r["file"] for r in refs]})
+
+            def add(project):
+                kept = [r for r in project["references"] if r["role"] != "sheet"]
+                project["references"] = [{"file": rel, "role": "sheet"}] + kept  # first, so stills and videos use it first
+                project["rev"] += 1  # open windows reload, so none saves the old cast list over it
+
+            self.store.mutate(pid, add)
+            return {"file": rel}
+
+        return self.jobs.submit("sheet", "light", pid, None, "Character sheet", self._reporting(run))
+
+    def _local(self, file):
+        return self.encode({"f": file})["f"]
+
     def start_still(self, pid, sid):
         project, video, _, _ = self.require_shot(pid, sid)
         label = f"{video['title']} · shot {shot_number(video, sid)} · still"
@@ -341,11 +454,14 @@ class Studio:
             job.say("Saving the image")
             path = agnes.download(url, "image", self.store.folder(pid) / "images", sid)
             rel = self.store.rel(path)
+            still = {"file": rel, "url": url, "at": now(), "provider": "agnes", "model": project["settings"]["image_model"],
+                     "prompt": prompt, "ratio": video["ratio"], "references": [ref["file"] for ref in refs]}
+            write_recipe(path, still)
 
             def add(project):
                 target = locate(project, sid)[2]
                 if target:
-                    target["stills"].append({"file": rel, "url": url, "at": now()})
+                    target["stills"].append(still)
                     target["chosen"] = len(target["stills"]) - 1
 
             self.store.mutate(pid, add)
@@ -392,51 +508,70 @@ class Studio:
         end = shot["end_frame"] if mode in ("end", "start_end") else None
         return start, end
 
-    def _frame(self, file, which):
-        """A frame's file as a data: URI, refusing one whose file has gone."""
+    def _check_file(self, file, message):
+        """The file's path, refusing one that has gone."""
         try:
-            return data_uri(self.store.resolve_media(file))
+            return self.store.resolve_media(file)
         except (Invalid, OSError):
-            raise Invalid(f"The {which} frame's file is gone; pick another still.") from None
-
-    def _local(self, file):
-        """A project file as a data: URI. Agnes takes these anywhere it takes a link, and a
-        local file can't expire the way Agnes's own links do."""
-        try:
-            return data_uri(self.store.resolve_media(file))
-        except (Invalid, OSError):
-            raise Invalid("A picture or sound this video needs is missing. Remove it or choose another one.") from None
+            raise Invalid(message) from None
 
     def video_inputs(self, project, scene, shot, mode):
-        """(start_video keyword arguments, prompt prefix naming the pictures and sounds, note for the
-        job). Raises Invalid with a reason the user can act on when an input is missing."""
+        """(files, prompt prefix naming the pictures and sounds, note for the job). files is
+        {"first_frame": file, "last_frame": file} or {"images": [files], "audios": [files]}:
+        project files, checked to exist; encode() turns them into what Agnes takes. Raises
+        Invalid with a reason the user can act on when an input is missing."""
         if mode in ("start", "end", "start_end"):
             start, end = self.frame_files(shot, mode)
             if mode != "end" and not start:
                 raise Invalid("Make a still or pick a start frame first, then animate it.")
             if mode != "start" and not end:
                 raise Invalid("Pick an end frame first, from the shot's Frames list.")
-            return {"first_frame": start and self._frame(start, "start"),
-                    "last_frame": end and self._frame(end, "end")}, "", ""
+            files = {}
+            for key, file, which in (("first_frame", start, "start"), ("last_frame", end, "end")):
+                if file:
+                    self._check_file(file, f"The {which} frame's file is gone; pick another still.")
+                    files[key] = file
+            return files, "", ""
         if mode == "reference":
+            missing = "A picture or sound this video needs is missing. Remove it or choose another one."
             images, phrases = [], []
             own = self._own_still(shot)
-            own = own and self._local(own)
             if own:
+                self._check_file(own, missing)
                 images.append(own)
                 phrases.append("<Picture 1> is this shot's own picture")
             photos, left_photos = shot_references(project, scene, limit=MAX_VIDEO_IMAGES - len(images))
-            images += [self._local(ref["file"]) for ref in photos]
+            images += [ref["file"] for ref in photos]
             phrases += reference_phrases(photos, lambda n: f"<Picture {n}>", len(phrases) + 1)
             sounds, left_sounds = shot_references(project, scene, limit=MAX_VIDEO_AUDIOS, kind="sound")
-            audios = [self._local(ref["file"]) for ref in sounds]
+            audios = [ref["file"] for ref in sounds]
             phrases += reference_phrases(sounds, lambda n: f"<Audio {n}>")
+            for file in images + audios:
+                self._check_file(file, missing)
             if not images and not audios:
                 raise Invalid("Make a still for this shot, or add a reference photo or sound to the project or scene.")
             left = left_photos + left_sounds
             note = f"Agnes takes {MAX_VIDEO_IMAGES} pictures and {MAX_VIDEO_AUDIOS} sounds; {left} were left out." if left else ""
             return {"images": images, "audios": audios}, f"References: {'; '.join(phrases)}. ", note
         return {}, "", ""  # text
+
+    def encode(self, files):
+        """video_inputs' files as start_video keyword arguments: data: URIs, which Agnes takes
+        anywhere it takes a link, and which can't expire the way Agnes's own links do."""
+        def uri(file):
+            try:
+                return data_uri(self.store.resolve_media(file))
+            except (Invalid, OSError):
+                raise Invalid("A picture or sound this video needs is missing. Remove it or choose another one.") from None
+        return {key: [uri(f) for f in value] if isinstance(value, list) else uri(value) for key, value in files.items()}
+
+    def fingerprint(self, file):
+        """The first 16 hex digits of a file's SHA-256, so a recipe can tell if a file changed."""
+        import hashlib
+        try:
+            return hashlib.sha256(self.store.resolve_media(file).read_bytes()).hexdigest()[:16]
+        except (Invalid, OSError):
+            return None
 
     def _set_pending(self, pid, sid, pending):
         def change(project):
@@ -446,7 +581,45 @@ class Studio:
 
         self.store.mutate(pid, change)
 
-    def _video_job(self, pid, sid, mode):
+    def _recipe(self, project, scene, shot, video, mode, job=None):
+        """Everything one video sends, so a take can be remade exactly: provider, model, mode,
+        the prompt as sent, seconds, ratio, seed, and each picture and sound with a fingerprint."""
+        try:
+            files, prefix, note = self.video_inputs(project, scene, shot, mode)
+        except Invalid as error:  # something changed since the job was queued
+            raise JobError(str(error)) from None
+        if note and job:
+            job.say(note)
+        written, source = video_prompt_for(project, scene, shot, mode)
+        if source == "stale" and job:
+            job.say("The written prompt is for another mode, so the built prompt is used. Write prompt again for this mode.")
+        used = [f for value in files.values() for f in (value if isinstance(value, list) else [value])]
+        return {"provider": "agnes", "model": VIDEO_MODEL, "mode": mode, "prompt": prefix + written,
+                "seconds": shot_seconds(video, shot), "ratio": video["ratio"], "seed": shot["seed"],
+                "files": files, "fingerprints": {f: self.fingerprint(f) for f in used}}
+
+    def start_remake(self, pid, sid, index, new_seed=False):
+        """Make a take again from its recipe: exactly (same prompt, inputs and seed), or with a new seed."""
+        project, video, scene, shot = self.require_shot(pid, sid)
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(shot["videos"]):
+            raise Invalid("no such take")
+        if shot["pending"]:
+            raise Invalid("a video for this shot is already being made. Use Check again.")
+        take = shot["videos"][index]
+        if not take.get("prompt"):
+            raise Invalid("This take was made before Studio kept recipes, so it can't be remade exactly.")
+        recipe = {key: take.get(key) for key in RECIPE_KEYS}
+        recipe["files"] = recipe["files"] or {}
+        for value in recipe["files"].values():
+            for file in value if isinstance(value, list) else [value]:
+                self._check_file(file, "A picture or sound this take used is gone, so it can't be remade exactly.")
+        if new_seed:
+            recipe["seed"] = secrets.randbelow(MAX_SEED + 1)
+        label = f"{video['title']} · shot {shot_number(video, sid)} · remake take {index + 1}"
+        return self.jobs.submit("video", "video", pid, sid, label, self._reporting(self._video_job(pid, sid, recipe["mode"], recipe)))
+
+    def _video_job(self, pid, sid, mode, recipe=None):
+        """recipe: remake a take from its recipe instead of building one from the shot now."""
         def run(job):
             project = self.store.get(pid)
             video, scene, shot = locate(project, sid)
@@ -457,28 +630,27 @@ class Studio:
                 pending = shot["pending"]
                 if not pending:
                     raise JobError("Nothing is waiting on Agnes for this shot.")
-                video_id, kind, seconds = pending["video_id"], pending["mode"], pending["seconds"]
-                seed = pending.get("seed")
-                kind = "start" if kind == "keyframe" else kind
+                video_id = pending["video_id"]
+                kind = "start" if pending["mode"] == "keyframe" else pending["mode"]
+                made = dict(pending.get("recipe") or {"mode": kind, "seconds": pending["seconds"], "seed": pending.get("seed")})
                 frames = (pending.get("start_frame"), pending.get("end_frame"))
             else:
-                seconds, seed, kind = shot_seconds(video, shot), shot["seed"], mode
-                frames = self.frame_files(shot, mode)
+                made = dict(recipe) if recipe else self._recipe(project, scene, shot, video, mode, job)
+                if recipe:
+                    changed = [f for f, mark in (recipe.get("fingerprints") or {}).items() if mark and self.fingerprint(f) != mark]
+                    if changed:
+                        job.say(f"{len(changed)} of the pictures or sounds changed since this take was made; the new versions are sent.")
+                kind, files = made["mode"], made["files"]
+                frames = (files.get("first_frame"), files.get("last_frame"))
                 try:
-                    inputs, prefix, note = self.video_inputs(project, scene, shot, mode)
-                except Invalid as error:  # something changed since the job was queued
+                    inputs = self.encode(files)
+                except Invalid as error:
                     raise JobError(str(error)) from None
-                if note:
-                    job.say(note)
-                written, source = video_prompt_for(project, scene, shot, mode)
-                if source == "stale":
-                    job.say("The written prompt is for another mode, so the built prompt is used. Write prompt again for this mode.")
-                prompt = prefix + written
                 job.say("Asking Agnes's free video queue for a place")
-                video_id = agnes.start_video(prompt, seconds=seconds, ratio=video["ratio"], seed=seed,
+                video_id = agnes.start_video(made["prompt"], seconds=made["seconds"], ratio=made["ratio"], seed=made["seed"],
                                              wait_minutes=QUEUE_WAIT_MINUTES, **inputs)
-                self._set_pending(pid, sid, {"video_id": video_id, "mode": kind, "seconds": seconds, "seed": seed,
-                                             "start_frame": frames[0], "end_frame": frames[1], "since": now()})
+                self._set_pending(pid, sid, {"video_id": video_id, "mode": kind, "seconds": made["seconds"], "seed": made["seed"],
+                                             "start_frame": frames[0], "end_frame": frames[1], "since": now(), "recipe": made})
 
             def on_status(status, progress, elapsed):  # the browser counts the time itself
                 job.say(f"Agnes is making the video: {status}" + (f" {progress}%" if progress is not None else ""), progress)
@@ -501,12 +673,13 @@ class Studio:
             except AgnesError as error:
                 raise JobError(f"{error}. Use Check again to retry.") from None
             rel = self.store.rel(path)
+            take = {"file": rel, "at": now(), "start_frame": frames[0], "end_frame": frames[1], **made, "mode": kind}
+            write_recipe(path, take)
 
             def add(project):
                 target = locate(project, sid)[2]
                 if target:
-                    target["videos"].append({"file": rel, "at": now(), "mode": kind, "seconds": seconds, "seed": seed,
-                                              "start_frame": frames[0], "end_frame": frames[1]})
+                    target["videos"].append(take)
                     target["pending"] = None
 
             self.store.mutate(pid, add)
@@ -527,6 +700,32 @@ class Studio:
                     except Exception:
                         pass
         return resumed
+
+    def start_animatic(self, pid, vid):
+        """A rough cut of a video from what exists now, in seconds and with no video tries: each
+        shot's take, else its still held for its length, else a slate; the music underneath."""
+        project, video = self.require_video(pid, vid)
+        segments = []
+        for scene in video["scenes"]:
+            for shot in scene["shots"]:
+                take, still, seconds = chosen_take(shot), chosen_still(shot), shot_seconds(video, shot)
+                if take:
+                    segments.append(("take", self.store.resolve_media(take["file"]), seconds))
+                elif still:
+                    segments.append(("still", self.store.resolve_media(still), seconds))
+                else:
+                    segments.append(("slate", None, seconds))
+        if not segments:
+            raise Invalid("Add a shot to this video first.")
+        music = video.get("music") and self._check_file(video["music"], "The music file is gone; choose another one.")
+        export.check_available()
+        stem = self.store.slugify(video["title"])
+
+        def run(job):
+            path = export.build_animatic(job, segments, video["ratio"], music, self.store.folder(pid) / "export", stem)
+            return {"file": self.store.rel(path), "shots": len(segments)}
+
+        return self.jobs.submit("animatic", "light", pid, vid, f"{video['title']} · rough cut", run)
 
     def start_export(self, pid, vid):
         """Join the chosen take of every shot of a video, in scene order, into one movie."""

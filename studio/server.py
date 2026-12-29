@@ -230,6 +230,31 @@ def make_video(h, pid, sid, query):
     h.send_json(202, h.studio.start_video(pid, sid, h.read_json().get("mode", "keyframe")).public())
 
 
+def chain(h, pid, sid, query):
+    h.read_body(MAX_JSON)
+    h.send_json(202, h.studio.start_chain(pid, sid).public())
+
+
+def character_sheet(h, pid, query):
+    h.read_body(MAX_JSON)
+    h.send_json(202, h.studio.start_sheet(pid).public())
+
+
+def animatic(h, pid, vid, query):
+    h.read_body(MAX_JSON)
+    h.send_json(202, h.studio.start_animatic(pid, vid).public())
+
+
+def approve(h, pid, sid, query):
+    body = h.read_json()
+    h.send_json(200, h.studio.approve(pid, sid, body.get("what"), body.get("value", True) is not False))
+
+
+def remake(h, pid, sid, query):
+    body = h.read_json()
+    h.send_json(202, h.studio.start_remake(pid, sid, body.get("index"), bool(body.get("new_seed"))).public())
+
+
 def write_prompt(h, pid, sid, query):
     h.send_json(202, h.studio.start_prompt(pid, sid, h.read_json().get("mode", "start")).public())
 
@@ -291,9 +316,14 @@ ROUTES = [
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/still", make_still),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/video", make_video),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/prompt", write_prompt),
+    ("POST", rf"/api/projects/{ID}/shots/{SHOT}/remake", remake),
+    ("POST", rf"/api/projects/{ID}/shots/{SHOT}/approve", approve),
+    ("POST", rf"/api/projects/{ID}/shots/{SHOT}/chain", chain),
+    ("POST", rf"/api/projects/{ID}/sheet", character_sheet),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/choose", choose),
     ("POST", rf"/api/projects/{ID}/shots/{SHOT}/remove", remove_media),
     ("POST", rf"/api/projects/{ID}/videos/{VIDEO}/export", export_movie),
+    ("POST", rf"/api/projects/{ID}/videos/{VIDEO}/animatic", animatic),
     ("POST", rf"/api/projects/{ID}/open-folder", open_folder),
     ("GET", r"/api/jobs", list_jobs),
     ("POST", r"/api/jobs/([0-9a-f]{10})/cancel", cancel_job),

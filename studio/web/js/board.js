@@ -1,5 +1,5 @@
 import { $, el, icon, api, store, timeAgo, fmtRuntime, plural, newId, media, toast, confirmDialog, growToFit, fill } from "./util.js";
-import { RATIO_NAMES, MODELS, MAX_PHOTOS, MAX_SOUNDS, FREE_STILL_PHOTOS, state, activeJob, video, shotsOf, allShots, sceneOf, lengthOf, runtimeOf, emptyScene, hasWork } from "./state.js";
+import { RATIO_NAMES, MODELS, MAX_PHOTOS, MAX_SOUNDS, FREE_STILL_PHOTOS, state, activeJob, video, shotsOf, allShots, sceneOf, lengthOf, runtimeOf, shotStage, emptyScene, hasWork } from "./state.js";
 import { setSaveState, markDirty, flushSave } from "./save.js";
 import { castTarget, placeTarget, countKind, listFull, renderRefList, renderCastRefs, openRefDialog } from "./refs.js";
 import { makeCard, updateCard, addShot } from "./shot.js";
@@ -73,11 +73,12 @@ function renderWorkspace() {
   Object.assign(ws, {
     title: q(".title-input"), saveState: q(".save-state"), bible: q(".bible"), model: q(".model"),
     character: q(".character-input"), outfit: q(".outfit-input"), style: q(".style-input"),
-    castRefs: q(".cast-refs"), chooseRef: q(".choose-ref"), videoTabs: q(".video-tabs"),
+    castRefs: q(".cast-refs"), chooseRef: q(".choose-ref"), makeSheet: q(".make-sheet"), videoTabs: q(".video-tabs"),
     cutTitle: q(".cut-title"), runtime: q(".runtime"), ratio: q(".ratio"), seconds: q(".seconds"),
     timeline: q(".timeline"), writer: q(".writer"), idea: q(".idea-input"), sceneCount: q(".scene-count"),
     count: q(".count-input"), write: q(".write-shots"), scenesBox: q(".scenes"), empty: q(".empty-board"),
-    allStills: q(".all-stills"), allVideos: q(".all-videos"), exportMovie: q(".export-movie"), deleteVideo: q(".delete-video"),
+    allStills: q(".all-stills"), allVideos: q(".all-videos"), roughCut: q(".rough-cut"), exportMovie: q(".export-movie"),
+    music: q(".music"), tempo: q(".tempo"), tap: q(".tap"), beats: q(".beats"), fitBars: q(".fit-bars"), deleteVideo: q(".delete-video"),
   });
 
   // Project bible
@@ -95,6 +96,7 @@ function renderWorkspace() {
     input.addEventListener("input", () => { p.story[field] = input.value; markDirty(); updateAll(); });
   }
   ws.chooseRef.addEventListener("click", () => openRefDialog(castTarget()));
+  ws.makeSheet.addEventListener("click", () => startJob(`/api/projects/${state.project.id}/sheet`, {}));
 
   // The current video
   options(ws.ratio, Object.entries(RATIO_NAMES));
@@ -114,6 +116,20 @@ function renderWorkspace() {
   ws.allStills.addEventListener("click", () => makeStills(shotsOf(video())));
   ws.allVideos.addEventListener("click", animateAll);
   ws.exportMovie.addEventListener("click", () => startJob(`/api/projects/${p.id}/videos/${video().id}/export`, {}));
+  ws.roughCut.addEventListener("click", () => startJob(`/api/projects/${p.id}/videos/${video().id}/animatic`, {}));
+  options(ws.beats, [2, 3, 4, 5, 6, 7, 8, 12].map((n) => [String(n), String(n)]));
+  ws.beats.addEventListener("change", () => { video().beats_per_bar = Number(ws.beats.value); markDirty(); updateAll(); });
+  ws.music.addEventListener("focus", () => loadMusic());
+  ws.music.addEventListener("change", () => { video().music = ws.music.value || null; markDirty(); });
+  ws.tempo.addEventListener("change", () => {
+    const value = ws.tempo.value.trim(), tempo = value === "" ? null : Number(value);
+    if (tempo !== null && !(tempo >= 40 && tempo <= 240)) { toast("A tempo is 40 to 240 beats a minute, or empty.", "error"); ws.tempo.value = video().tempo ?? ""; return; }
+    video().tempo = tempo;
+    markDirty();
+    updateAll();
+  });
+  ws.tap.addEventListener("click", tapTempo);
+  ws.fitBars.addEventListener("click", fitToBars);
   ws.deleteVideo.addEventListener("click", deleteVideo);
   q(".new-video").addEventListener("click", addVideo);
   q(".add-scene").addEventListener("click", addScene);
@@ -161,6 +177,9 @@ function renderCut() {
   ws.cutTitle.value = v.title;
   ws.ratio.value = v.ratio;
   ws.seconds.value = String(v.seconds);
+  ws.tempo.value = v.tempo ?? "";
+  ws.beats.value = String(v.beats_per_bar || 4);
+  loadMusic();
   ws.idea.value = v.idea;
   ws.writer.open = !shotsOf(v).length;
   ws.deleteVideo.hidden = state.project.videos.length < 2;
@@ -318,7 +337,7 @@ function updateTimeline() {
   if (!ws) return;
   const v = video();
   const key = JSON.stringify(v.scenes.map((c) => [c.id, c.heading, c.shots.map((s) => [s.id, lengthOf(v, s),
-    s.stills.length ? s.stills[s.chosen ?? s.stills.length - 1].file : "", s.videos.length, !!s.pending, !!activeJob(s.id)])]));
+    s.stills.length ? s.stills[s.chosen ?? s.stills.length - 1].file : "", s.videos.length, !!s.pending, !!activeJob(s.id), shotStage(s)])]).concat([[v.tempo, v.beats_per_bar]]));
   if (ws.timeline.dataset.key === key) return;
   ws.timeline.dataset.key = key;
   const total = runtimeOf(v, shotsOf(v));
@@ -331,10 +350,15 @@ function updateTimeline() {
     const row = el("div", { class: "tl-shots" });
     scene.shots.forEach((shot, i) => {
       const still = shot.stills.length ? shot.stills[shot.chosen ?? shot.stills.length - 1].file : null;
-      const status = activeJob(shot.id) || shot.pending ? "busy" : shot.videos.length ? "done" : still ? "still" : "empty";
-      const words = { busy: "being made", done: "video ready", still: "still only", empty: "nothing yet" }[status];
-      const tile = el("button", { class: "tl-shot " + status, title: `Shot ${n}.${i + 1} · ${lengthOf(v, shot)}s · ${words}`, "aria-label": `Shot ${n}.${i + 1}, ${lengthOf(v, shot)} seconds, ${words}` },
+      const stage = shotStage(shot);
+      const status = activeJob(shot.id) || shot.pending ? "busy" : { approved: "done approved", take: "done", ready: "still ready", still: "still", empty: "empty" }[stage];
+      const words = activeJob(shot.id) || shot.pending ? "being made"
+        : { approved: "take approved", take: "take to review", ready: "still approved, ready to animate", still: "still to review", empty: "nothing yet" }[stage];
+      const bars = barsOf(v, shot);
+      const barWords = bars.words ? ` · ${bars.words}${bars.off ? ", off the beat" : ""}` : "";
+      const tile = el("button", { class: "tl-shot " + status + (bars.off ? " off-beat" : ""), title: `Shot ${n}.${i + 1} · ${lengthOf(v, shot)}s${barWords} · ${words}`, "aria-label": `Shot ${n}.${i + 1}, ${lengthOf(v, shot)} seconds${barWords}, ${words}` },
         still ? el("img", { src: media(still), alt: "", loading: "lazy" }) : null,
+        bars.words ? el("span", { class: "tl-bars" }, bars.words) : null,
         el("span", { class: "tl-dot" }));
       tile.style.setProperty("flex-grow", String(lengthOf(v, shot)));
       tile.addEventListener("click", () => {
@@ -375,7 +399,75 @@ function updateBoardButtons() {
   ws.allStills.disabled = !shots.length;
   ws.allVideos.disabled = !shots.length;
   ws.exportMovie.hidden = !(state.status.ffmpeg && shots.some((s) => s.videos.length));
+  ws.roughCut.hidden = !(state.status.ffmpeg && shots.length);
+  ws.roughCut.disabled = !!activeJob(v.id, "animatic");
+  ws.fitBars.disabled = !v.tempo || !shots.length;
   ws.exportMovie.disabled = !!activeJob(v.id, "export");
+}
+
+// ---- music and bars -------------------------------------------------------------
+
+const barSeconds = (v) => (v.tempo ? (60 / v.tempo) * (v.beats_per_bar || 4) : null);
+
+// "2 bars", or "1.5 bars" when a shot is off the beat; "" without a tempo.
+function barsOf(v, shot) {
+  const bar = barSeconds(v);
+  if (!bar) return { words: "", off: false };
+  const bars = lengthOf(v, shot) / bar, whole = Math.round(bars);
+  const off = Math.abs(bars - whole) * bar > 0.15 || whole === 0;
+  return { words: `${off ? bars.toFixed(1) : whole} bar${!off && whole === 1 ? "" : "s"}`, off };
+}
+
+// The music list: sound files in the reference library, plus the one chosen if it lives elsewhere.
+async function loadMusic() {
+  const v = video();
+  let sounds = [];
+  try { sounds = (await api("GET", "/api/references")).filter((r) => r.kind === "sound").map((r) => r.path); } catch { /* keep what is chosen */ }
+  if (v.music && !sounds.includes(v.music)) sounds.unshift(v.music);
+  const key = JSON.stringify(sounds);
+  if (ws.music.dataset.key !== key) {
+    ws.music.dataset.key = key;
+    options(ws.music, [["", sounds.length ? "None" : "None (add a sound under Add)"], ...sounds.map((f) => [f, f.split("/").pop()])]);
+  }
+  ws.music.value = video().music || "";
+}
+
+let taps = [];
+function tapTempo() {
+  const now = performance.now();
+  if (taps.length && now - taps[taps.length - 1] > 2000) taps = []; // a pause starts over
+  taps.push(now);
+  taps = taps.slice(-8);
+  if (taps.length < 4) { toast(`Keep tapping in time: ${4 - taps.length} more.`); return; }
+  const gap = (taps[taps.length - 1] - taps[0]) / (taps.length - 1);
+  const tempo = Math.round((60000 / gap) * 10) / 10;
+  if (tempo < 40 || tempo > 240) { toast("That's outside 40 to 240 beats a minute. Tap again.", "error"); taps = []; return; }
+  video().tempo = tempo;
+  ws.tempo.value = tempo;
+  markDirty();
+  updateAll();
+}
+
+// Each shot snaps to the whole bar count nearest its length, then to the whole second (4 to 12)
+// nearest that. A shot that already lands on the beat keeps its length.
+function fitTarget(now, bar) {
+  let bars = Math.max(1, Math.round(now / bar));
+  while (bars > 1 && bars * bar > 12.5) bars--;
+  while (bars * bar < 3.5) bars++;
+  return Math.min(12, Math.max(4, Math.round(bars * bar)));
+}
+
+function fitToBars() {
+  const v = video(), bar = barSeconds(v);
+  if (!bar) { toast("Set the tempo first.", "error"); return; }
+  let changed = 0;
+  for (const shot of shotsOf(v)) {
+    const now = lengthOf(v, shot), best = fitTarget(now, bar);
+    if (best !== now) { shot.seconds = best === v.seconds ? null : best; changed++; }
+  }
+  markDirty();
+  updateAll();
+  toast(changed ? `${changed} shot length${changed === 1 ? "" : "s"} changed to fit the bars.` : "Every shot already fits the bars as closely as whole seconds allow.");
 }
 
 function openNewDialog() {

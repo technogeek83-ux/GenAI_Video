@@ -7,7 +7,7 @@ const RATIO_NAMES = {
 
 const MODELS = ["agnes-image-2.5-flash", "agnes-image-2.1-flash", "agnes-image-2.0-flash"];
 
-const ROLES = { face: "Face", outfit: "Outfit", place: "Place", style: "Look", other: "Other" };
+const ROLES = { face: "Face", outfit: "Outfit", sheet: "Character sheet", place: "Place", style: "Look", other: "Other" };
 
 const MAX_PHOTOS = 5;  // per reference list, and per video from references
 
@@ -60,13 +60,24 @@ const runtimeOf = (v, shots) => shots.reduce((sum, s) => sum + lengthOf(v, s), 0
 
 const takeOf = (shot) => (shot.videos.length ? (shot.take != null && shot.take < shot.videos.length ? shot.take : shot.videos.length - 1) : null);
 
+// Where a shot is, the same rule as the server's shot_stage: an approval is of a file, so
+// choosing another still or take drops it by itself.
+function shotStage(shot) {
+  const take = takeOf(shot), still = shot.stills.length ? shot.stills[shot.chosen ?? shot.stills.length - 1].file : null;
+  if (take != null && shot.approved_take === shot.videos[take].file) return "approved";
+  if (take != null) return "take";
+  if (still && shot.approved_still === still) return "ready";
+  if (!still && (shot.video_prompt || "").trim()) return "ready";
+  return still ? "still" : "empty";
+}
+
 const emptyShot = (fields = {}) => ({
   id: newId("s"), prompt: "", framing: "", movement: "", seconds: null, seed: null, mode: "start", video_prompt: "", video_prompt_mode: null,
-  stills: [], chosen: null, start_frame: null, end_frame: null, videos: [], take: null, pending: null, ...fields,
+  approved_still: null, approved_take: null, stills: [], chosen: null, start_frame: null, end_frame: null, videos: [], take: null, pending: null, ...fields,
 });
 
 const emptyScene = (fields = {}) => ({ id: newId("c"), heading: "", setting: "", outfit: "", references: [], shots: [], ...fields });
 
 const hasWork = (shots) => shots.some((s) => s.prompt.trim() || s.stills.length || s.videos.length);
 
-export { RATIO_NAMES, MODELS, ROLES, MAX_PHOTOS, MAX_SOUNDS, FREE_STILL_PHOTOS, isSound, VIDEO_MODES, FALLBACK_CAMERA, state, shotView, shotNote, isActive, activeJob, video, shotsOf, allShots, locate, shotOf, sceneOf, lengthOf, runtimeOf, takeOf, emptyShot, emptyScene, hasWork };
+export { RATIO_NAMES, MODELS, ROLES, MAX_PHOTOS, MAX_SOUNDS, FREE_STILL_PHOTOS, isSound, VIDEO_MODES, FALLBACK_CAMERA, state, shotView, shotNote, isActive, activeJob, video, shotsOf, allShots, locate, shotOf, sceneOf, lengthOf, runtimeOf, takeOf, shotStage, emptyShot, emptyScene, hasWork };

@@ -7,7 +7,9 @@ Nothing is sent to Agnes, nothing is billed, and your real projects are untouche
 
 import http.client
 import json
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -454,6 +456,142 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(self.call("POST", f"{url}/prompt", {"mode": "sideways"})[0], 400)
         data = self.put_tree(data, lambda videos: edit(videos, prompt=""))
         self.assertEqual(self.call("POST", f"{url}/prompt", {"mode": "text"})[0], 400)
+
+    def test_takes_keep_a_recipe_and_can_be_remade(self):
+        project = self.new_project("Recipes", shots=1, mode="text", seed=42)
+        pid = project["id"]
+        url = f"/api/projects/{pid}/shots/s1a"
+        self.wait_job(self.call("POST", f"{url}/still")[1])
+        still = shots_of(self.store.get(pid))[0]["stills"][0]
+        self.assertEqual((still["provider"], still["model"]), ("agnes", "agnes-image-2.5-flash"))
+        self.assertIn("Shot s1a", still["prompt"])
+        self.assertTrue((self.root / still["file"]).with_suffix(".json").is_file())  # the recipe travels with the file
+
+        self.assertEqual(self.wait_job(self.call("POST", f"{url}/video", {"mode": "reference"})[1])["state"], "done")
+        take = shots_of(self.store.get(pid))[0]["videos"][0]
+        sent = self.bodies("/v1/videos")[-1]
+        self.assertEqual(take["prompt"], sent["prompt"])  # the record is what was sent, not a rebuild
+        self.assertEqual((take["mode"], take["seed"], take["seconds"], take["ratio"]), ("reference", 42, 5, "16:9"))
+        self.assertEqual(take["files"], {"images": [still["file"]], "audios": []})
+        self.assertEqual(len(take["fingerprints"][still["file"]]), 16)
+        sidecar = json.loads((self.root / take["file"]).with_suffix(".json").read_text(encoding="utf-8"))
+        self.assertEqual(sidecar["prompt"], take["prompt"])
+
+        # Change the shot: Remake exactly still sends the recipe, not the new text.
+        self.put_tree(self.store.get(pid), lambda videos: videos[0]["scenes"][0]["shots"][0].update(prompt="Something else"))
+        self.assertEqual(self.wait_job(self.call("POST", f"{url}/remake", {"index": 0})[1])["state"], "done")
+        again = self.bodies("/v1/videos")[-1]
+        self.assertEqual((again["prompt"], again["seed"], again["mode"]), (sent["prompt"], 42, "reference"))
+        self.assertEqual(again["images"], sent["images"])
+        done = self.wait_job(self.call("POST", f"{url}/remake", {"index": 0, "new_seed": True})[1])
+        self.assertEqual(done["state"], "done")
+        reseeded = self.bodies("/v1/videos")[-1]
+        self.assertEqual(reseeded["prompt"], sent["prompt"])
+        self.assertTrue(0 <= reseeded["seed"] <= 2**31 - 1)
+        self.assertEqual(len(shots_of(self.store.get(pid))[0]["videos"]), 3)
+
+        # Takes from before recipes, or that don't exist, are refused.
+        def old_take(p):
+            shots_of(p)[0]["videos"][0].pop("prompt")
+        self.store.mutate(pid, old_take)
+        self.assertEqual(self.call("POST", f"{url}/remake", {"index": 0})[0], 400)
+        self.assertEqual(self.call("POST", f"{url}/remake", {"index": 9})[0], 400)
+
+    def test_approvals_follow_the_chosen_still_and_take(self):
+        project = self.new_project("Approvals", shots=1, mode="text")
+        pid = project["id"]
+        url = f"/api/projects/{pid}/shots/s1a"
+        stage = lambda: shots_of(self.call("GET", f"/api/projects/{pid}")[1])[0]["stage"]
+        self.assertEqual(stage(), "empty")
+        self.assertEqual(self.call("POST", f"{url}/approve", {"what": "still"})[0], 400)  # nothing to approve
+        for _ in range(2):
+            self.wait_job(self.call("POST", f"{url}/still")[1])
+        self.assertEqual(stage(), "still")
+        code, data, _ = self.call("POST", f"{url}/approve", {"what": "still"})
+        self.assertEqual((code, shots_of(data)[0]["stage"]), (200, "ready"))
+        self.call("POST", f"{url}/choose", {"kind": "still", "index": 0})  # another still: the approval no longer applies
+        self.assertEqual(stage(), "still")
+        self.call("POST", f"{url}/choose", {"kind": "still", "index": 1})
+        self.assertEqual(stage(), "ready")
+        self.wait_job(self.call("POST", f"{url}/video", {"mode": "text"})[1])
+        self.assertEqual(stage(), "take")
+        self.call("POST", f"{url}/approve", {"what": "take"})
+        self.assertEqual(stage(), "approved")
+        self.call("POST", f"{url}/approve", {"what": "take", "value": False})
+        self.assertEqual(stage(), "take")
+        self.assertEqual(self.call("POST", f"{url}/approve", {"what": "sideways"})[0], 400)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_chain_starts_the_next_shot_on_the_last_frame(self):
+        project = self.new_project("Chain", shots=2, mode="text")
+        pid = project["id"]
+        clip = self.root / "output" / pid / "videos" / "real.mp4"  # a real 1-second clip, since the fake one is not a video
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=64x36:d=1", str(clip)], check=True)
+
+        def give_take(p):
+            shots_of(p)[0]["videos"].append({"file": f"output/{pid}/videos/real.mp4", "at": 1, "mode": "text"})
+        self.store.mutate(pid, give_take)
+        self.assertEqual(self.call("POST", f"/api/projects/{pid}/shots/s2a/chain")[0], 400)  # no take, and last shot
+        before = self.store.get(pid)["rev"]
+        done = self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/s1a/chain")[1])
+        self.assertEqual(done["state"], "done", done)
+        project = self.store.get(pid)
+        nxt = shots_of(project)[1]
+        self.assertEqual(done["result"]["shot"], "s2a")
+        self.assertEqual(nxt["start_frame"], done["result"]["file"])
+        self.assertEqual((nxt["mode"], nxt["chosen"], nxt["stills"][0]["from_take"]), ("start", 0, f"output/{pid}/videos/real.mp4"))
+        self.assertTrue((self.root / nxt["start_frame"]).read_bytes().startswith(b"\x89PNG"))
+        self.assertEqual(project["rev"], before + 1)  # open windows reload instead of saving the old mode over it
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_animatic_holds_stills_fills_gaps_and_adds_music(self):
+        project = self.new_project("Animatic", shots=3, mode="text", seconds=4)
+        pid, vid = project["id"], project["videos"][0]["id"]
+        folder = self.root / "output" / pid / "videos"
+        folder.mkdir(parents=True, exist_ok=True)
+        make = lambda *args: subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
+        make("-f", "lavfi", "-i", "color=c=red:s=64x36:d=1", str(folder / "take.mp4"))  # shorter than its shot: held
+        song = self.root / "input" / "references" / "song.wav"
+        song.parent.mkdir(parents=True, exist_ok=True)
+        make("-f", "lavfi", "-i", "sine=frequency=440:duration=20", str(song))
+        self.wait_job(self.call("POST", f"/api/projects/{pid}/shots/s2a/still")[1])
+        still = self.root / shots_of(self.store.get(pid))[1]["stills"][0]["file"]
+        make("-f", "lavfi", "-i", "color=c=blue:s=64x36", "-frames:v", "1", str(still))  # the fake server's PNG is not decodable
+
+        def give_take(p):
+            shots_of(p)[0]["videos"].append({"file": f"output/{pid}/videos/take.mp4", "at": 1, "mode": "text"})
+        self.store.mutate(pid, give_take)
+        data = self.put_tree(self.store.get(pid), lambda videos: videos[0].update(music="input/references/song.wav", tempo=120))
+        self.assertEqual((data["videos"][0]["music"], data["videos"][0]["tempo"]), ("input/references/song.wav", 120.0))
+        bad = self.call("PUT", f"/api/projects/{pid}", {"videos": tree(data, lambda v: v[0].update(tempo=999))})
+        self.assertEqual(bad[0], 400)
+
+        done = self.wait_job(self.call("POST", f"/api/projects/{pid}/videos/{vid}/animatic")[1])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(done["result"]["shots"], 3)  # a take, a still, and a slate for the empty shot
+        movie = self.root / done["result"]["file"]
+        probe = lambda entry: subprocess.run(["ffprobe", "-v", "error", "-show_entries", entry, "-of", "csv=p=0", str(movie)],
+                                             capture_output=True, text=True).stdout.split()
+        self.assertAlmostEqual(float(probe("format=duration")[0]), 12, delta=0.3)  # 3 shots of 4 s, music cut to fit
+        self.assertEqual(sorted(probe("stream=codec_type")), ["audio", "video"])
+        self.assertEqual(probe("stream=width,height")[0], "1280,720")
+        self.assertEqual(list(movie.parent.glob(".animatic-*")), [])  # the working folder is cleaned up
+
+    def test_character_sheet_becomes_the_first_cast_reference(self):
+        project = self.new_project("Sheet", shots=1)
+        pid = project["id"]
+        done = self.wait_job(self.call("POST", f"/api/projects/{pid}/sheet")[1])
+        self.assertEqual(done["state"], "done", done)
+        refs = self.store.get(pid)["references"]
+        self.assertEqual(refs[0], {"file": done["result"]["file"], "role": "sheet"})
+        sent = self.bodies("/v1/images/generations")[-1]
+        self.assertIn("Character reference sheet", sent["prompt"])
+        self.assertIn("A woman, 25", sent["prompt"])
+        self.assertIn("a red dress", sent["prompt"])
+        again = self.wait_job(self.call("POST", f"/api/projects/{pid}/sheet")[1])  # a new sheet replaces the old one
+        self.assertEqual([r["role"] for r in self.store.get(pid)["references"]], ["sheet"])
+        self.assertEqual(self.store.get(pid)["references"][0]["file"], again["result"]["file"])
 
     def test_a_written_prompt_names_the_reference_pictures(self):
         project = self.new_project("Prompt refs", shots=1, mode="reference")

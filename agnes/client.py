@@ -282,6 +282,13 @@ class Agnes:
             data = self._repeat(lambda: self._send(url, auth=False, timeout=120, raw=True), self.tries, self.retry_wait)
             ext = ".jpg" if data.startswith(b"\xff\xd8") else ".png"
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{name}_{time.strftime('%Y%m%d-%H%M%S')}{ext}"
-        path.write_bytes(data)
-        return path
+        stem = f"{name}_{time.strftime('%Y%m%d-%H%M%S')}"
+        for number in range(1, 1000):  # two results in the same second must not share a file
+            path = folder / (stem + (f"-{number}" if number > 1 else "") + ext)
+            try:
+                with open(path, "xb") as f:  # "x": never overwrite an existing file
+                    f.write(data)
+                return path
+            except FileExistsError:
+                continue
+        raise AgnesError("could not find a free file name to save the result", kind="reply")

@@ -41,6 +41,7 @@ PHOTO_SUFFIXES = (".png", ".jpg", ".jpeg")
 SOUND_SUFFIXES = (".mp3", ".wav", ".m4a")
 # How a shot can be animated. "keyframe" (older pages and saved takes) means "start".
 VIDEO_MODES = ("start", "end", "start_end", "reference", "text")
+MIN_TEMPO, MAX_TEMPO = 40, 240  # beats a minute, for a video's music
 MAX_VIDEO_PROMPT = 2500  # characters in a written video prompt
 MAX_VIDEOS, MAX_SCENES, MAX_SHOTS = 12, 30, 200  # per project; shots across all videos
 ROLES = {  # what a reference photo is for, and how the prompt says so
@@ -49,6 +50,7 @@ ROLES = {  # what a reference photo is for, and how the prompt says so
     "place": "the setting: use this place",
     "style": "the look and lighting to match",
     "other": "an extra reference",
+    "sheet": "the character sheet: keep this exact face, body and outfit",
     "sound": "the sound: use this audio",  # the only role for a sound file
 }
 
@@ -112,7 +114,8 @@ def new_id(prefix):
 def new_shot(shot_id, prompt="", framing="", movement=""):
     return {"id": shot_id, "prompt": prompt, "framing": framing, "movement": movement, "seconds": None,
             "stills": [], "chosen": None, "start_frame": None, "end_frame": None, "seed": None, "mode": "start",
-            "video_prompt": "", "video_prompt_mode": None,  # a prompt the AI wrote (and the user may edit), and its mode
+            "video_prompt": "", "video_prompt_mode": None,
+            "approved_still": None, "approved_take": None,  # the still and take you approved, by file  # a prompt the AI wrote (and the user may edit), and its mode
             "videos": [], "take": None, "pending": None}
 
 
@@ -121,7 +124,8 @@ def new_scene(scene_id, heading="", setting=""):
 
 
 def new_video(video_id, title="Main cut", ratio="16:9", seconds=5):
-    return {"id": video_id, "title": title, "idea": "", "ratio": ratio, "seconds": seconds, "scenes": []}
+    return {"id": video_id, "title": title, "idea": "", "ratio": ratio, "seconds": seconds, "scenes": [],
+            "music": None, "tempo": None, "beats_per_bar": 4}  # a music track, and its tempo for the bar grid
 
 
 def text(value, field, limit):
@@ -219,6 +223,29 @@ def compose_prompt(project, scene, shot, motion=False):
     if outfit:
         result += f". Outfit, exactly the same design in every shot: {outfit}"
     return result + "." if result else ""
+
+
+def chosen_still(shot):
+    """The file of the shot's chosen still, or None."""
+    index = shot["chosen"]
+    return shot["stills"][index]["file"] if index is not None and 0 <= index < len(shot["stills"]) else None
+
+
+def shot_stage(shot):
+    """Where a shot is: "empty", "still", "ready" (its chosen still approved, or a written prompt
+    for a shot with no still), "take", or "approved" (its take in the cut approved). An approval
+    is of a file, so choosing another still or take drops it by itself."""
+    take = chosen_take(shot)
+    if take and shot.get("approved_take") == take["file"]:
+        return "approved"
+    if take:
+        return "take"
+    still = chosen_still(shot)
+    if still and shot.get("approved_still") == still:
+        return "ready"
+    if not still and shot.get("video_prompt", "").strip():
+        return "ready"
+    return "still" if still else "empty"
 
 
 def video_prompt_for(project, scene, shot, mode):
@@ -348,7 +375,8 @@ class Store:
         story.pop("idea", None)
         for video in project["videos"]:
             for field, default in (("title", "Untitled video"), ("idea", ""), ("ratio", settings["ratio"]),
-                                   ("seconds", settings["seconds"]), ("scenes", [])):
+                                   ("seconds", settings["seconds"]), ("scenes", []), ("music", None), ("tempo", None),
+                                   ("beats_per_bar", 4)):
                 video.setdefault(field, default)
             for scene in video["scenes"]:
                 for field, default in (("heading", ""), ("setting", ""), ("outfit", ""), ("references", []), ("shots", [])):
@@ -487,6 +515,21 @@ class Store:
                 video["ratio"] = item["ratio"]
             if "seconds" in item:
                 video["seconds"] = seconds_value(item["seconds"], "default shot length")
+            if "music" in item:
+                music = item["music"]
+                if music is not None and (reference_kind(self.rel(self.resolve_media(music))) != "sound"):
+                    raise Invalid("the music must be an MP3, WAV or M4A file")
+                video["music"] = music and self.rel(self.resolve_media(music))
+            if "tempo" in item:
+                tempo = item["tempo"]
+                if tempo is not None and (not isinstance(tempo, (int, float)) or isinstance(tempo, bool) or not MIN_TEMPO <= tempo <= MAX_TEMPO):
+                    raise Invalid(f"the tempo is {MIN_TEMPO} to {MAX_TEMPO} beats a minute, or empty")
+                video["tempo"] = tempo and round(float(tempo), 1)
+            if "beats_per_bar" in item:
+                beats = item["beats_per_bar"]
+                if not isinstance(beats, int) or isinstance(beats, bool) or not 2 <= beats <= 12:
+                    raise Invalid("a bar has 2 to 12 beats")
+                video["beats_per_bar"] = beats
             scenes = []
             for c_item in self._items(item.get("scenes", []), SCENE_ID, "scene", MAX_SCENES, seen):
                 scene_count += 1
@@ -662,6 +705,13 @@ class Store:
             raise Invalid("only PNG and JPG images, or MP3, WAV and M4A sounds, can be used as a reference")
         stem = re.sub(r"[^A-Za-z0-9_-]+", "-", Path(filename or "image").stem)[:30].strip("-") or "image"
         self.refs.mkdir(parents=True, exist_ok=True)
-        path = self.refs / f"ref-{time.strftime('%Y%m%d-%H%M%S')}-{stem}.{kind}"
-        path.write_bytes(data)
-        return self.rel(path)
+        base = f"ref-{time.strftime('%Y%m%d-%H%M%S')}-{stem}"
+        for number in range(1, 1000):  # two uploads in the same second must not share a file
+            path = self.refs / (base + (f"-{number}" if number > 1 else "") + f".{kind}")
+            try:
+                with open(path, "xb") as f:
+                    f.write(data)
+                return self.rel(path)
+            except FileExistsError:
+                continue
+        raise Invalid("could not find a free file name for that upload")

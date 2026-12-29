@@ -55,7 +55,18 @@ camera move (videos only), look, then the wardrobe, worded so the outfit stays t
    that finishes, each `<Picture N>` and `<Audio N>` given its job, and no Sound line where the clip will be silent.
    You can edit it. *Make video* sends it while the shot stays in that mode; switch modes and it falls back to the
    built prompt until you write it again. A prompt you type yourself is used in every mode.
+   **Approve** a still when it's right: *Animate all* only animates approved shots, so no slow video try goes on a
+   shot that isn't ready. Approving a take marks it done. An approval follows the file, so picking another still
+   or take drops it. Every still and take keeps a **recipe** (the exact prompt, model, seed, pictures and sounds
+   sent, also saved as a `.json` beside the file): *Remake exactly* or *Remake, new seed* on a take uses it.
+   *Start next shot here* on a take makes its last frame the next shot's start frame (needs ffmpeg).
+   *Make character sheet* in the bible turns the character, outfit and cast photos into one front, side and
+   full-body sheet, which becomes the first cast reference.
 5. **Timeline**: the strip above the scenes shows every shot by length: green has a take, purple a still, amber is being made.
+   **Rough cut** (needs ffmpeg) joins what exists now, takes, else stills held for the shot's length, else dark
+   slates, with the video's **Music** underneath, in seconds and with no video tries. Set the **Tempo** (type it
+   or press *Tap* in time) and the timeline shows each shot's length in bars; *Fit to bars* rounds shot lengths
+   to whole bars.
 6. **Export cut** (needs ffmpeg): joins the chosen take of every shot, in scene order, into `export\<video>-<time>.mp4`.
 7. **Library**: everything under `output\`, with preview and download.
 

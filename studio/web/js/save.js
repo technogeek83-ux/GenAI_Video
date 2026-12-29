@@ -19,6 +19,7 @@ function editable(p) {
     rev: p.rev, title: p.title, settings: { image_model: p.settings.image_model }, story: p.story, references: p.references,
     videos: p.videos.map((v) => ({
       id: v.id, title: v.title, idea: v.idea, ratio: v.ratio, seconds: v.seconds,
+      music: v.music ?? null, tempo: v.tempo ?? null, beats_per_bar: v.beats_per_bar || 4,
       scenes: v.scenes.map((c) => ({
         id: c.id, heading: c.heading, setting: c.setting, outfit: c.outfit, references: c.references,
         shots: c.shots.map((s) => ({ id: s.id, prompt: s.prompt, framing: s.framing, movement: s.movement, seconds: s.seconds,
@@ -42,7 +43,7 @@ function mergeServer(local, server) {
   const fresh = new Map(allShots(server).map((s) => [s.id, s]));
   for (const shot of allShots(local)) {
     const s = fresh.get(shot.id);
-    if (s) Object.assign(shot, { stills: s.stills, chosen: s.chosen, start_frame: s.start_frame, end_frame: s.end_frame, videos: s.videos, take: s.take, pending: s.pending, full_prompt: s.full_prompt, motion_prompt: s.motion_prompt, prompt_source: s.prompt_source, video_prompt_mode: s.video_prompt_mode });
+    if (s) Object.assign(shot, { stills: s.stills, chosen: s.chosen, start_frame: s.start_frame, end_frame: s.end_frame, videos: s.videos, take: s.take, pending: s.pending, full_prompt: s.full_prompt, motion_prompt: s.motion_prompt, prompt_source: s.prompt_source, video_prompt_mode: s.video_prompt_mode, approved_still: s.approved_still, approved_take: s.approved_take, stage: s.stage });
   }
 }
 

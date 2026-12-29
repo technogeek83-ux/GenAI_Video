@@ -1,5 +1,5 @@
 import { $, sleep, el, api, plural, setWithClock, media, toast, confirmDialog, fill } from "./util.js";
-import { state, shotNote, isActive, activeJob, video, shotsOf, locate, sceneOf, hasWork } from "./state.js";
+import { state, shotNote, isActive, activeJob, video, shotsOf, locate, sceneOf, hasWork, shotStage } from "./state.js";
 import { flushSave, reloadProject, syncProject } from "./save.js";
 import { ws, loadProjects, updateAll } from "./board.js";
 import { jobPath, modeFor } from "./shot.js";
@@ -63,8 +63,11 @@ async function makeStills(shots) {
 }
 
 async function animateAll() {
-  const todo = shotsOf(video()).filter((s) => s.prompt.trim() && !s.videos.length && !s.pending && !activeJob(s.id, "video"));
-  if (!todo.length) { toast("Every shot already has a take or is being made."); return; }
+  const open = shotsOf(video()).filter((s) => s.prompt.trim() && !s.videos.length && !s.pending && !activeJob(s.id, "video"));
+  if (!open.length) { toast("Every shot already has a take or is being made."); return; }
+  const todo = open.filter((s) => shotStage(s) === "ready");
+  const waiting = open.length - todo.length;
+  if (!todo.length) { toast(`None of the ${plural(open.length, "shot")} without a take is approved yet. Approve a still first (✓ under the shot), so no video try is spent on a shot that isn't ready.`, "error"); return; }
   const sceneOfShot = (s) => locate(s.id).scene;
   const noStill = todo.filter((s) => modeFor(sceneOfShot(s), s) === "text").length;
   const minutes = todo.length * 8;
@@ -72,7 +75,8 @@ async function animateAll() {
     title: `Make ${plural(todo.length, "video")}?`,
     body: `Videos are made one at a time on the free tier, about 6 to 10 minutes each: roughly ${minutes} minutes in all, plus any wait while Agnes's queue is full.` +
       " Each shot uses the way its menu shows." +
-      (noStill ? ` ${noStill} shot${noStill === 1 ? " is" : "s are"} made from text only.` : ""),
+      (noStill ? ` ${noStill} shot${noStill === 1 ? " is" : "s are"} made from text only.` : "") +
+      (waiting ? ` ${plural(waiting, "shot")} not approved yet ${waiting === 1 ? "is" : "are"} left out.` : ""),
     ok: "Start",
   });
   if (!sure) return;
@@ -110,6 +114,9 @@ async function onJobFinished(job) {
   }
   loadProjects();
   if (job.kind === "export" && job.result) toast("Your cut is ready.", "info", { href: media(job.result.file), label: "Download" });
+  else if (job.kind === "animatic" && job.result) toast("Rough cut ready.", "info", { href: media(job.result.file), label: "Watch" });
+  else if (job.kind === "chain") toast("The next shot now starts on this take's last frame.");
+  else if (job.kind === "sheet") toast("Character sheet made. It is now the first cast reference.");
   else toast(`${job.label} is ready.`);
 }
 
